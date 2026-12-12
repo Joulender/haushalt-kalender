@@ -2335,3 +2335,19 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 @media (pointer: coarse), (max-width: 899px) {
   .btn.sm, .cf-btn, .seg > button, .seg > label, .seg.sm > button, .seg.sm > label { min-height: 44px; }
 }
+
+/* hk-v53: Profil öffnet, Hinweis „nur Ziffern“ */
+.pbusy { font-size: 12.5px; color: var(--muted); }
+.pbtn[aria-busy="true"] { opacity: .75; }
+.digits-only { display: block; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
+/* Schalter aus: Rand mit mindestens 3:1 Kontrast zum Hintergrund (WCAG 1.4.11) */
+:root { --switch-off: #86938A; }
+@media (prefers-color-scheme: dark) { :root { --switch-off: #6B786F; } }
+.switch { background: var(--switch-off); }
+.switch:checked { background: var(--accent-fill); }
+.switch:disabled { opacity: .45; }
+/* Hinweis „Zum Home-Bildschirm“ kompakter: Knopf neben dem Text */
+@media (max-width: 599px) {
+  .install-hint { grid-template-columns: 1fr auto; align-items: center; gap: 8px 12px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; }
+  .install-hint p { margin: 0; }
+}

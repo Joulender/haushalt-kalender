@@ -371,6 +371,7 @@ const FLAME = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="fl-o" d=
 
 // Kleine Zeichnungen für leere Zustände, in den Farben der App
 const ART = {
+  gift: '<svg class="empty-art" viewBox="0 0 132 88" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect class="ea-soft" x="34" y="30" width="64" height="52" rx="10" stroke="none"/><rect class="ea-ink" x="28" y="36" width="64" height="44" rx="9"/><rect class="ea-ink" x="24" y="26" width="72" height="12" rx="5"/><path class="ea-green" d="M60 26v54"/><path class="ea-green" d="M60 26c-4-10-18-12-18-4 0 5 10 5 18 4zM60 26c4-10 18-12 18-4 0 5-10 5-18 4z"/><circle class="ea-pop" cx="108" cy="22" r="5" stroke="none"/><circle class="ea-pop" cx="116" cy="40" r="3" stroke="none" opacity=".6"/></svg>',
   notes: '<svg class="empty-art" viewBox="0 0 132 88" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect class="ea-soft" x="30" y="10" width="62" height="72" rx="12" stroke="none"/><rect class="ea-ink" x="22" y="16" width="62" height="66" rx="11"/><path class="ea-green" d="m34 34 4 4 8-8M34 52l4 4 8-8"/><path class="ea-ink" d="M54 34h18M54 52h12M34 70h30"/><circle class="ea-pop" cx="104" cy="22" r="5" stroke="none"/><circle class="ea-pop" cx="114" cy="40" r="3" stroke="none" opacity=".6"/></svg>',
   open: '<svg class="empty-art" viewBox="0 0 132 88" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle class="ea-soft" cx="66" cy="46" r="34" stroke="none"/><circle class="ea-green" cx="66" cy="46" r="22"/><path class="ea-green" d="m56 46 7 7 14-14"/><circle class="ea-pop" cx="104" cy="18" r="4" stroke="none"/><circle class="ea-pop" cx="26" cy="24" r="3" stroke="none" opacity=".6"/><circle class="ea-pop" cx="108" cy="70" r="2.5" stroke="none" opacity=".5"/></svg>',
   day: '<svg class="empty-art" viewBox="0 0 132 88" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect class="ea-soft" x="36" y="16" width="64" height="62" rx="12" stroke="none"/><rect class="ea-ink" x="30" y="12" width="64" height="62" rx="12"/><path class="ea-ink" d="M30 30h64M46 6v12M78 6v12"/><circle class="ea-green" cx="62" cy="52" r="9"/><path class="ea-green" d="M62 47v5l3 2"/><circle class="ea-pop" cx="110" cy="26" r="4" stroke="none"/></svg>',
@@ -554,7 +555,7 @@ function renderLock() {
     <section class="lock">
       ${avatar(p, 'xl')}
       <h1 class="lock-name">${esc(p.name)}</h1>
-      <p class="lock-hint" id="lock-hint" aria-live="polite">${blocked ? T('Zu viele Versuche. Warte kurz und versuch es dann nochmal.') : T('Gib deine {n}-stellige PIN ein.', { n: pinLen(p) })}</p>
+      <p class="lock-hint" id="lock-hint" aria-live="polite">${blocked ? pinWaitText(pinState(p.id).until) : T('Gib deine {n}-stellige PIN ein.', { n: pinLen(p) })}</p>
       <div class="pin-dots" id="pin-dots" aria-hidden="true">${Array.from({ length: pinLen(p) }, (_, i) => i).map(i => `<span class="${i < S.pinInput.length ? 'on' : ''}"></span>`).join('')}</div>
       <p class="sr" id="pin-sr" aria-live="polite"></p>
       <label class="check-row stay-row"><input type="checkbox" id="stay-in" ${S.stayIn ? 'checked' : ''}><span>${T('Auf diesem Gerät angemeldet bleiben')}</span></label>
@@ -1115,7 +1116,7 @@ function specialTabHTML() {
   return `<section class="sec">
     <div class="sec-head"><h2>${T('Besondere Tage')}</h2>${rows.length ? `<span class="count">${rows.length}</span><button class="btn primary sm" data-action="plus-pick" data-type="special">${ICON.plus}${T('Neu')}</button>` : ''}</div>
     ${rows.length ? `<ul class="sp-list">${rows.map(([n, d]) => specialRow(n, d)).join('')}</ul>`
-      : `<div class="empty-card">${ART.notes}<p class="empty-title">${T('Noch keine besonderen Tage')}</p><p>${T('Geburtstage, Jahrestage und alles, was jedes Jahr wiederkommt. Du siehst hier, wie lange es noch dauert.')}</p><button class="btn primary" data-action="plus-pick" data-type="special">${ICON.plus}${T('Besonderen Tag anlegen')}</button></div>`}
+      : `<div class="empty-card">${ART.gift}<p class="empty-title">${T('Noch keine besonderen Tage')}</p><p>${T('Geburtstage, Jahrestage und alles, was jedes Jahr wiederkommt. Du siehst hier, wie lange es noch dauert.')}</p><button class="btn primary" data-action="plus-pick" data-type="special">${ICON.plus}${T('Besonderen Tag anlegen')}</button></div>`}
   </section>`;
 }
 
@@ -3114,7 +3115,14 @@ async function pickProfile(id) {
   const p = S.profiles.find(x => x.id === id);
   if (!p) return;
   if (p.pin && !stays(p.id)) { S.lockTarget = p; S.pinInput = ''; S.stayIn = false; S.screen = 'lock'; render(); return; }
-  await enterProfile(p);
+  // Dauert das Öffnen spürbar, zeigt der Knopf, dass etwas passiert (die Seite wird danach ohnehin neu aufgebaut)
+  const btn = $(`.pbtn[data-id="${CSS.escape(p.id)}"]`);
+  const slow = setTimeout(() => {
+    if (!btn?.isConnected) return;
+    btn.setAttribute('aria-busy', 'true');
+    btn.querySelector('.pname')?.insertAdjacentHTML('afterend', `<span class="pbusy" role="status">${T('Wird geöffnet …')}</span>`);
+  }, 350);
+  try { await enterProfile(p); } finally { clearTimeout(slow); }
 }
 
 async function enterProfile(p) {
@@ -3227,7 +3235,10 @@ async function pinKey(k) {
     const online = typeof acctNewPin === 'function' ? await withTimeout(acctNewPin(target, pin).catch(() => null), 8000, PIN_SLOW) : null;
     ok = online !== null && online !== PIN_SLOW ? online : await checkPin(target, pin, false);
     // Server antwortet nicht und die PIN passt nicht zur gespeicherten: vielleicht woanders geändert – kein Fehlversuch
-    if (!ok && online === PIN_SLOW) {
+    // Höchstens 2 solche Versuche, danach zählen sie wieder: Eine absichtlich langsame Verbindung hebelt die Sperre nicht aus
+    const st0 = pinState(target.id);
+    if (!ok && online === PIN_SLOW && (st0.slow || 0) < 2) {
+      setPinState(target.id, { ...st0, slow: (st0.slow || 0) + 1 });
       clearTimeout(slow);
       pinBusy = false;
       S.pinInput = '';
@@ -3258,22 +3269,20 @@ async function pinKey(k) {
   }
   pinBusy = false;
   if (hint && hint.textContent !== hintWas) hint.textContent = hintWas;
-  const st = pinState(pid);
-  st.fails++;
+  const st = pinFailed(pid);
   S.pinInput = '';
   const dots = $('#pin-dots');
   dots.classList.remove('shake');
   void dots.offsetWidth;
   dots.classList.add('shake');
   pinPauseUntil = Date.now() + 450;
+  try { navigator.vibrate?.(120); } catch { /* nicht überall erlaubt */ }
   updatePinDots(true);
-  if (st.fails >= 5) {
+  if (st.until > Date.now()) {
     S.stayIn = !!$('#stay-in')?.checked;
-    setPinState(pid, { fails: 0, until: Date.now() + 30000 });
     renderLock();
-    setTimeout(() => { if (S.screen === 'lock') renderLock(); }, 30000);
+    setTimeout(() => { if (S.screen === 'lock') renderLock(); }, st.until - Date.now());
   } else {
-    setPinState(pid, st);
     const h = $('#lock-hint');
     h.classList.add('err');
     h.textContent = T('Falsche PIN. Versuch es nochmal.');
@@ -3319,6 +3328,23 @@ async function toggleDiaryLock(el) {
 
 function pinState(pid) { return store.get(`hk.pin.${pid}`, { fails: 0, until: 0 }); }
 function setPinState(pid, st) { store.set(`hk.pin.${pid}`, st); }
+// Nach je 5 Fehlversuchen wird die Wartezeit länger: 30 Sekunden, 1 Minute, 5 Minuten, danach 15 Minuten.
+// Erst eine richtige PIN setzt das zurück. So lässt sich eine 4-stellige PIN nicht in ein paar Stunden durchprobieren.
+const PIN_WAIT = [30, 60, 300, 900];
+function pinFailed(pid) {
+  const st = pinState(pid);
+  st.fails = (st.fails || 0) + 1;
+  if (st.fails >= 5) {
+    const r = st.r || 0;
+    Object.assign(st, { fails: 0, slow: 0, r: r + 1, until: Date.now() + PIN_WAIT[Math.min(r, PIN_WAIT.length - 1)] * 1000 });
+  }
+  setPinState(pid, st);
+  return st;
+}
+const pinWaitText = until => {
+  const s = Math.max(1, Math.ceil((until - Date.now()) / 1000));
+  return s > 90 ? T('Zu viele Fehlversuche. Warte noch {n} Minuten.', { n: Math.ceil(s / 60) }) : T('Zu viele Fehlversuche. Warte noch {n} Sekunden.', { n: s });
+};
 
 function updatePinDots(quiet = false) {
   const dots = $('#pin-dots');
@@ -3463,16 +3489,14 @@ async function requireCurrentPin(title = 'Aktuelle PIN') {
     body: `<label class="field"><span>${T('Aktuelle PIN')}</span><input name="pin" type="password" inputmode="numeric" pattern="[0-9]{${pinLen(p)}}" maxlength="${pinLen(p)}" autocomplete="current-password" required></label>`,
     ok: 'Weiter',
     validate: async f => {
-      // Dieselbe Sperre wie beim Entsperren: nach 5 Fehlversuchen 30 Sekunden warten
+      // Dieselbe Sperre wie beim Entsperren
       const st = pinState(p.id);
-      if (Date.now() < st.until) return T('Zu viele Fehlversuche. Warte noch {n} Sekunden.', { n: Math.ceil((st.until - Date.now()) / 1000) });
+      if (Date.now() < st.until) return pinWaitText(st.until);
       let ok;
       try { ok = await checkPin(p, f.get('pin')); } catch { return 'Die PIN kann hier nicht geprüft werden.'; }
       if (ok) { setPinState(p.id, { fails: 0, until: 0 }); return ''; }
-      st.fails++;
-      if (st.fails >= 5) { setPinState(p.id, { fails: 0, until: Date.now() + 30000 }); return 'Zu viele Fehlversuche. Warte 30 Sekunden.'; }
-      setPinState(p.id, st);
-      return 'Falsche PIN.';
+      const st2 = pinFailed(p.id);
+      return st2.until > Date.now() ? pinWaitText(st2.until) : 'Falsche PIN.';
     },
   });
   return !!fd;
@@ -7072,7 +7096,18 @@ document.addEventListener('toggle', e => {
 
 // PIN-Felder: nur Ziffern
 document.addEventListener('input', e => {
-  if (e.target.inputMode === 'numeric') e.target.value = e.target.value.replace(/\D/g, '').slice(0, e.target.maxLength > 0 ? e.target.maxLength : 6);
+  const f = e.target;
+  if (f.inputMode !== 'numeric') return;
+  const v = f.value.replace(/\D/g, '').slice(0, f.maxLength > 0 ? f.maxLength : 6);
+  // Getippte Buchstaben oder Leerzeichen fallen weg – kurz sagen, warum, statt still zu schlucken
+  if (/\D/.test(f.value)) {
+    const box = f.closest('.field') || f.parentElement;
+    let h = box?.querySelector('.digits-only');
+    if (box && !h) { box.insertAdjacentHTML('beforeend', `<small class="digits-only" role="status">${T('Nur Ziffern 0–9')}</small>`); h = box.querySelector('.digits-only'); }
+    clearTimeout(f._digitsT);
+    f._digitsT = setTimeout(() => h?.remove(), 2500);
+  }
+  f.value = v;
 });
 
 // „Urlaub“ im Namen: Aussetzen vorschlagen – bei neuen Einträgen nur, wenn ein Zeitraum gewählt ist (sonst wäre der Haken unsichtbar gesetzt)

@@ -49,7 +49,11 @@ function sbErrText(status) {
 
 async function sbFetch(path, opts = {}) {
   let res;
-  try { res = await fetch(`${SB.url()}${path}`, { cache: 'no-store', ...opts, headers: { apikey: SB.key(), ...(opts.headers || {}) } }); }
+  // Beim Schließen der App (iOS beendet sie sofort) läuft eine kleine Anfrage mit keepalive noch zu Ende; erlaubt sind bis 64 KB
+  const keepalive = document.hidden && typeof opts.body === 'string' && opts.body.length < 60000;
+  const go = ka => fetch(`${SB.url()}${path}`, { cache: 'no-store', ...(ka ? { keepalive: true } : {}), ...opts, headers: { apikey: SB.key(), ...(opts.headers || {}) } });
+  // Ältere Browser lehnen keepalive mit Vorabprüfung (CORS) ab: dann ganz normal
+  try { res = await go(keepalive).catch(err => (keepalive ? go(false) : Promise.reject(err))); }
   catch { throw new CloudError(sbErrText(0), 0); }
   return res;
 }

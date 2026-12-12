@@ -1577,4 +1577,7 @@ const EN = {
 "Beim Start der App auf dem Handy, was heute noch ansteht": "When the app starts on your phone, what's still on today",
 "Die neue 6-stellige PIN ersetzt dann deine bisherige 4-stellige Profil-PIN.": "The new 6-digit PIN then replaces your current 4-digit profile PIN.",
 "Mit derselben PIN öffnest du auch dein Profil in der App.": "You also use this PIN to open your profile in the app.",
+"Zu viele Fehlversuche. Warte noch {n} Minuten.": "Too many failed attempts. Wait {n} more minutes.",
+"Wird geöffnet …": "Opening …",
+"Nur Ziffern 0–9": "Digits 0–9 only",
 };
