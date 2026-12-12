@@ -73,6 +73,20 @@ async function dropMedia(uid: string) {
   }
 }
 
+// Gruppendateien eines Kontos aus dem Speicher löschen (gmedia/<Gruppe>/<Datei>)
+async function dropGroupMedia(paths: string[]) {
+  for (let i = 0; i < paths.length; i += 1000) {
+    const d = await fetch(`${URL_()}/storage/v1/object/gmedia`, { method: 'DELETE', headers: svc(), body: JSON.stringify({ prefixes: paths.slice(i, i + 1000) }) });
+    if (!d.ok) throw new Error(`storage delete ${d.status}`);
+  }
+}
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+async function sha256(s: string) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  return [...h].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
 async function signIn(email: string, pw: string) {
   const r = await fetch(`${URL_()}/auth/v1/token?grant_type=password`, { method: 'POST', headers: { apikey: ANON(), 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: pw }) });
   // Nur eine abgelehnte Anmeldung heißt „falsche PIN“; alles andere ist ein Serverfehler und zählt nicht als Versuch
@@ -149,7 +163,13 @@ async function login(b: any) {
   const who = typeof b.login === 'string' ? b.login : b.handle;
   if (typeof who !== 'string' || !who.trim() || who.length > 254 || !pinOk(b.pin)) return { error: 'wrong' };
   const acc = await rpc('srv_find_login', { p_login: who.trim() });
-  if (!acc) return { error: 'wrong' };
+  // Unbekannt: dieselbe Antwort und dieselbe Sperre wie bei einem echten Konto, damit sich nicht herausfinden lässt, wer ein Konto hat
+  if (!acc) {
+    const t = await rpc('srv_ghost_try', { p_key: await sha256(`${env('PIN_PEPPER')}:${who.trim().toLowerCase()}`) });
+    await sleep(150 + Math.random() * 200);
+    if (t?.locked_until) return { error: 'locked', until: t.locked_until };
+    return t?.last ? { error: 'locked', until: t.until } : { error: 'wrong' };
+  }
   const r: any = await checkPin(acc, b.pin);
   if (r.error) return r;
   return { uid: acc.id, handle: acc.handle, login: acc.login ?? null, pin_at: acc.pin_at ?? null, session: r.session };
@@ -177,12 +197,15 @@ async function changeEmail(req: Request, b: any) {
   return { login: email };
 }
 
-// Konto löschen: Fotos und Sprachmemos, dann das Konto selbst. Daten, Einladungen und eigene geteilte Termine
-// hängen am Konto und verschwinden mit ihm (on delete cascade).
+// Konto löschen: Fotos und Sprachmemos, eigene Beiträge, Reaktionen und Dateien in Gruppen, dann das Konto selbst.
+// Daten, Einladungen und eigene geteilte Termine hängen am Konto und verschwinden mit ihm (on delete cascade).
+// Gemeinsame Seiten in Gruppen bleiben bei der Gruppe.
 async function deleteAccount(req: Request, b: any) {
   const c: any = await confirmed(req, b);
   if (c.error) return c;
   await dropMedia(c.user.id);
+  await dropGroupMedia((await rpc('srv_account_gfiles', { p_id: c.user.id })) || []);
+  await rpc('srv_account_cleanup', { p_id: c.user.id });
   await admin('DELETE', `/${c.user.id}`);
   return { ok: true };
 }
@@ -198,7 +221,10 @@ async function changePin(req: Request, b: any) {
   await admin('PUT', `/${user.id}`, { password: await password(user.id, b.newPin) });
   const pinAt = await rpc('srv_pin_changed', { p_id: user.id });
   const session = await signIn(user.email, await password(user.id, b.newPin));
-  return session ? { session, pin_at: pinAt } : { error: 'failed' };
+  if (!session) return { error: 'failed' };
+  // Andere Geräte abmelden: Sie fragen beim nächsten Abgleich nach der neuen PIN
+  await fetch(`${URL_()}/auth/v1/logout?scope=others`, { method: 'POST', headers: { apikey: ANON(), Authorization: `Bearer ${session.access_token}` } }).catch(() => {});
+  return { session, pin_at: pinAt };
 }
 
 export async function handle(req: Request): Promise<Response> {

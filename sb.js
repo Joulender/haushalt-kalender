@@ -112,6 +112,11 @@ async function sbMedia(pid, method, id, blob) {
     if (res.status === 401 && i === 0) { patchAcct(pid, { exp: 0 }); continue; }
     if (method === 'GET' && (res.status === 404 || res.status === 400)) return null;
     if (method === 'DELETE' && (res.status === 404 || res.status === 400)) return null;
+    // Speicher voll (500 MB pro Konto) oder Datei zu groß: kein Anmeldefehler, der Abgleich läuft ohne diese Datei weiter
+    if (method === 'POST' && res.status === 413) throw new CloudError(T('Eine Datei ist zu groß für den Abgleich (über 25 MB). Sie bleibt nur auf diesem Gerät.'), 413);
+    if (method === 'POST' && (((res.status === 400 || res.status === 403) && /row-level security|too large|exceeded/i.test(await res.clone().text().catch(() => ''))))) {
+      throw new CloudError(T('Dein Speicher für Fotos und Sprachmemos ist voll (500 MB). Neue Dateien bleiben nur auf diesem Gerät.'), 507);
+    }
     if (!res.ok) throw new CloudError(sbErrText(res.status), res.status);
     return method === 'GET' ? new Uint8Array(await res.arrayBuffer()) : true;
   }
@@ -121,6 +126,7 @@ async function sbMedia(pid, method, id, blob) {
 /* ---------- Abgleich ---------- */
 
 const leaving = new Set(); // Profile, die gerade abgemeldet werden: nichts mehr hochladen
+const mediaFullSaid = new Set(); // „Speicher voll“ nur einmal pro Sitzung melden
 
 function serverDoc(profile, snap) {
   const doc = cloudDoc(profile, snap);
@@ -141,7 +147,16 @@ async function acctSync(pid, depth = 0) {
     const done = new Set(acct(pid).mediaDone || []);
     for (const m of snap.media) {
       if (done.has(m.id) || !m.blob || leaving.has(pid)) continue;
-      await sbMedia(pid, 'POST', m.id, m.blob);
+      try { await sbMedia(pid, 'POST', m.id, m.blob); }
+      catch (e) {
+        if (e?.status !== 507 && e?.status !== 413) throw e;
+        if (!mediaFullSaid.has(pid + e.status)) { mediaFullSaid.add(pid + e.status); if (pid === S.profile?.id) toast(e.message); }
+        if (e.status === 507) break;
+        // Zu groß: nicht bei jedem Abgleich erneut hochladen
+        done.add(m.id);
+        patchAcct(pid, { mediaDone: [...done] });
+        continue;
+      }
       done.add(m.id);
       patchAcct(pid, { mediaDone: [...done] });
     }
@@ -178,6 +193,7 @@ async function acctSync(pid, depth = 0) {
     if (hash !== acct(pid).lastHash) {
       if (leaving.has(pid) || !(await DB.get('profiles', pid))) return false;
       const res = await sbRpc(pid, 'put_doc', { p_data: { ...doc, savedAt: new Date().toISOString() }, p_rev: acct(pid).rev || 0 });
+      if (res?.error) throw new CloudError(T('Deine Daten sind zu groß für den Abgleich (über 10 MB). Sie bleiben auf diesem Gerät.'), 413);
       if (res?.conflict) { patchAcct(pid, { rev: -1 }); return acctSync(pid, depth + 1); }
       patchAcct(pid, { rev: res.rev, lastHash: hash });
     }
@@ -701,7 +717,7 @@ async function acctDeleteDialog() {
   if (!a) return;
   const ok = await confirmDialog({
     title: T('Konto von „{n}“ löschen?', { n: p.name }),
-    text: T('Dein Konto und alles, was dazu auf dem Server liegt, wird endgültig gelöscht: Abgleich, Fotos, Sprachmemos und deine geteilten Termine. Andere Geräte können sich nicht mehr anmelden. Auf diesem Gerät bleibt das Profil mit seinen Daten erhalten, ohne Konto.'),
+    text: T('Dein Konto und alles, was dazu auf dem Server liegt, wird endgültig gelöscht: Abgleich, Fotos, Sprachmemos, deine geteilten Termine und deine Beiträge in Gruppen. Gemeinsame Seiten bleiben bei der Gruppe. Andere Geräte können sich nicht mehr anmelden. Auf diesem Gerät bleibt das Profil mit seinen Daten erhalten, ohne Konto.'),
     ok: 'Weiter',
   });
   if (!ok) return;
@@ -1233,6 +1249,7 @@ async function shareDialog(id, opt = {}) {
     try {
       const shareId = await ensureShare(pid, sub);
       const done = [], failed = [], blk = [];
+      let rate = false;
       // Erst die eingetippte ID: Ist sie falsch, wird noch niemand eingeladen
       if (h) {
         const r = await sbRpc(pid, 'invite', { p_share: shareId, p_handle: h, p_can_edit: form.edit.checked });
@@ -1248,12 +1265,13 @@ async function shareDialog(id, opt = {}) {
       for (const fid of ids) {
         const f = friendById(fid);
         const r = await sbRpc(pid, 'invite_user', { p_share: shareId, p_user: fid, p_can_edit: !!f?.edit }).catch(() => null);
+        if (r?.error === 'rate') rate = true;
         if (r && !r.error) done.push(f ? fname(f) : r.name || r.handle); else (r?.error === 'blocked' ? blk : failed).push(f ? fname(f) : fid);
       }
       await sharesSync(pid).catch(() => {});
       closeModal();
       // Wer nicht eingeladen wurde, bleibt im Dialog sichtbar, nicht nur kurz als Meldung
-      if (failed.length || blk.length) return shareDialog(id, { note: [failed.length ? T('Nicht eingeladen: {n}. Versuch es noch einmal.', { n: failed.join(', ') }) : '', blk.length ? T('Du hast {n} gesperrt. Entsperren kannst du im Profilmenü unter „Gesperrte Personen“.', { n: blk.join(', ') }) : ''].filter(Boolean).join(' ') });
+      if (failed.length || blk.length) return shareDialog(id, { note: [failed.length ? T(rate ? 'Nicht eingeladen: {n}. Du hast in kurzer Zeit sehr viele Einladungen verschickt. Versuch es in einer Stunde wieder.' : 'Nicht eingeladen: {n}. Versuch es noch einmal.', { n: failed.join(', ') }) : '', blk.length ? T('Du hast {n} gesperrt. Entsperren kannst du im Profilmenü unter „Gesperrte Personen“.', { n: blk.join(', ') }) : ''].filter(Boolean).join(' ') });
       toast(done.length === 1 ? T('{n} ist eingeladen', { n: done[0] }) : T('{n} Personen sind eingeladen', { n: done.length }));
       shareDialog(id);
     } catch (e) { inv.disabled = false; err(e.message); }

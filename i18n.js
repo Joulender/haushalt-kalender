@@ -822,7 +822,7 @@ const EN = {
  "Du meldest dich jetzt mit {e} an": "You now sign in with {e}",
  "Das Profil und seine Daten verschwinden von diesem Gerät. In deinem Konto bleibt alles erhalten. Mit {h} und deiner PIN meldest du dich wieder an.": "The profile and its data disappear from this device. Everything stays in your account. Sign in again with {h} and your PIN.",
  "Konto von „{n}“ löschen?": "Delete the account of “{n}”?",
- "Dein Konto und alles, was dazu auf dem Server liegt, wird endgültig gelöscht: Abgleich, Fotos, Sprachmemos und deine geteilten Termine. Andere Geräte können sich nicht mehr anmelden. Auf diesem Gerät bleibt das Profil mit seinen Daten erhalten, ohne Konto.": "Your account and everything stored for it on the server is deleted for good: synced data, photos, voice memos and your shared events. Other devices can no longer sign in. On this device the profile and its data stay, without an account.",
+ "Dein Konto und alles, was dazu auf dem Server liegt, wird endgültig gelöscht: Abgleich, Fotos, Sprachmemos, deine geteilten Termine und deine Beiträge in Gruppen. Gemeinsame Seiten bleiben bei der Gruppe. Andere Geräte können sich nicht mehr anmelden. Auf diesem Gerät bleibt das Profil mit seinen Daten erhalten, ohne Konto.": "Your account and everything stored for it on the server is deleted for good: synced data, photos, voice memos, your shared events and your posts in groups. Shared pages stay with the group. Other devices can no longer sign in. On this device the profile and its data stay, without an account.",
  "Mit PIN bestätigen": "Confirm with PIN",
  "Gib zur Sicherheit deine PIN ein.": "Enter your PIN to confirm.",
  "Konto von „{n}“ wird gelöscht": "Deleting the account of “{n}”",
@@ -1580,4 +1580,8 @@ const EN = {
 "Zu viele Fehlversuche. Warte noch {n} Minuten.": "Too many failed attempts. Wait {n} more minutes.",
 "Wird geöffnet …": "Opening …",
 "Nur Ziffern 0–9": "Digits 0–9 only",
+  'Dein Speicher für Fotos und Sprachmemos ist voll (500 MB). Neue Dateien bleiben nur auf diesem Gerät.': 'Your storage for photos and voice memos is full (500 MB). New files stay on this device only.',
+  'Deine Daten sind zu groß für den Abgleich (über 10 MB). Sie bleiben auf diesem Gerät.': 'Your data is too large to sync (over 10 MB). It stays on this device.',
+  'Nicht eingeladen: {n}. Du hast in kurzer Zeit sehr viele Einladungen verschickt. Versuch es in einer Stunde wieder.': 'Not invited: {n}. You sent a lot of invitations in a short time. Try again in an hour.',
+  'Eine Datei ist zu groß für den Abgleich (über 25 MB). Sie bleibt nur auf diesem Gerät.': 'A file is too large to sync (over 25 MB). It stays on this device only.',
 };

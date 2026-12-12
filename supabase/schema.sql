@@ -903,3 +903,200 @@ create policy "gmedia select" on storage.objects for select to authenticated usi
 create policy "gmedia insert" on storage.objects for insert to authenticated with check (bucket_id = 'gmedia' and public.g_can_write(name));
 create policy "gmedia update" on storage.objects for update to authenticated using (bucket_id = 'gmedia' and public.g_can_write(name));
 create policy "gmedia delete" on storage.objects for delete to authenticated using (bucket_id = 'gmedia' and public.g_can_delete(name));
+/* ---------- Sicherheit (hk-v53) ---------- */
+
+-- Annehmen (true) oder Ablehnen (false) nur bei offener Einladung; Antwort zurücknehmen (null = wieder offen) nur kurz danach
+create or replace function public.respond(p_share uuid, p_accept boolean) returns void
+language sql security definer set search_path = public as $$
+  update share_members set
+    status = case when p_accept is null then 'pending' when p_accept then 'accepted' else 'declined' end,
+    responded_at = case when p_accept is null then null else now() end
+  where share_id = p_share and user_id = me()
+    and ((p_accept is not null and status = 'pending')
+      or (p_accept is null and status in ('accepted', 'declined') and responded_at > now() - interval '15 minutes'))
+$$;
+
+-- Einladungen pro Person: höchstens 60 in der Stunde (geteilte Termine und Gruppen zusammen)
+create table if not exists public.invite_attempts (
+  id uuid primary key references public.accounts (id) on delete cascade,
+  since timestamptz not null default now(),
+  n int not null default 0
+);
+alter table public.invite_attempts enable row level security;
+revoke all on public.invite_attempts from anon, authenticated;
+
+create or replace function public.invite_tick() returns boolean
+language plpgsql security definer set search_path = public as $$
+declare c int;
+begin
+  insert into invite_attempts (id, since, n) values (me(), now(), 1)
+  on conflict (id) do update set
+    n = case when invite_attempts.since < now() - interval '1 hour' then 1 else invite_attempts.n + 1 end,
+    since = case when invite_attempts.since < now() - interval '1 hour' then now() else invite_attempts.since end
+  returning n into c;
+  return c <= 60;
+end $$;
+revoke execute on function public.invite_tick() from public, anon, authenticated;
+
+create or replace function public.invite_core(p_share uuid, p_user uuid, p_can_edit boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a accounts; uid uuid := me();
+begin
+  if not exists (select 1 from shares where id = p_share and owner = uid and not deleted) then return jsonb_build_object('error', 'forbidden'); end if;
+  select * into a from accounts where id = p_user;
+  if a.id is null then return jsonb_build_object('error', 'not_found'); end if;
+  if a.id = uid then return jsonb_build_object('error', 'self'); end if;
+  -- Wer mich gesperrt hat, ist für mich nicht zu finden; wen ich gesperrt habe, lade ich nicht aus Versehen ein
+  if exists (select 1 from blocks where blocker = a.id and blocked = uid) then return jsonb_build_object('error', 'not_found'); end if;
+  if exists (select 1 from blocks where blocker = uid and blocked = a.id) then return jsonb_build_object('error', 'blocked', 'name', a.name, 'handle', a.handle); end if;
+  -- Schon eingeladen oder dabei: nichts zu tun, zählt nicht
+  if not exists (select 1 from share_members where share_id = p_share and user_id = a.id and status in ('pending', 'accepted')) then
+    if not public.invite_tick() then return jsonb_build_object('error', 'rate'); end if;
+    -- Höchstens 50 Personen pro geteiltem Termin
+    if (select count(*) from share_members where share_id = p_share and status in ('pending', 'accepted')) >= 50 then return jsonb_build_object('error', 'full'); end if;
+  end if;
+  insert into share_members (share_id, user_id, can_edit) values (p_share, a.id, coalesce(p_can_edit, false))
+  -- Wer schon eingeladen ist oder angenommen hat, behält seine Rechte; die ändert set_member
+  on conflict (share_id, user_id) do update set can_edit = case when share_members.status in ('declined', 'left') then excluded.can_edit else share_members.can_edit end,
+    status = case when share_members.status in ('declined', 'left') then 'pending' else share_members.status end,
+    invited_at = case when share_members.status in ('declined', 'left') then now() else share_members.invited_at end,
+    responded_at = case when share_members.status in ('declined', 'left') then null else share_members.responded_at end;
+  return jsonb_build_object('uid', a.id, 'handle', a.handle, 'name', a.name);
+end $$;
+revoke execute on function public.invite_core(uuid, uuid, boolean) from public, anon, authenticated;
+
+create or replace function public.g_invite(p_group uuid, p_user uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a accounts; uid uuid := me();
+begin
+  if not exists (select 1 from groups where id = p_group and owner = uid and not deleted) then return jsonb_build_object('error', 'forbidden'); end if;
+  select * into a from accounts where id = p_user;
+  if a.id is null or exists (select 1 from blocks where blocker = a.id and blocked = uid) then return jsonb_build_object('error', 'not_found'); end if;
+  if a.id = uid then return jsonb_build_object('error', 'self'); end if;
+  if exists (select 1 from blocks where blocker = uid and blocked = a.id) then return jsonb_build_object('error', 'blocked', 'name', a.name); end if;
+  if exists (select 1 from group_members where group_id = p_group and user_id = a.id and status in ('pending', 'accepted')) then return jsonb_build_object('ok', true, 'name', a.name); end if;
+  if (select count(*) from group_members where group_id = p_group and status in ('pending', 'accepted')) >= 10 then return jsonb_build_object('error', 'full'); end if;
+  if not public.invite_tick() then return jsonb_build_object('error', 'rate'); end if;
+  insert into group_members (group_id, user_id) values (p_group, a.id)
+  on conflict (group_id, user_id) do update set status = 'pending', invited_at = now(), joined_at = null, updated_at = now();
+  update groups set updated_at = now() where id = p_group;
+  return jsonb_build_object('ok', true, 'name', a.name);
+end $$;
+
+-- Eigene Daten: höchstens 10 MB (heute sind es wenige KB; Fotos liegen im Speicher, nicht hier)
+create or replace function public.put_doc(p_data jsonb, p_rev bigint) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare cur bigint; uid uuid := me();
+begin
+  if jsonb_typeof(p_data) <> 'object' or octet_length(p_data::text) > 10485760 then return jsonb_build_object('error', 'big'); end if;
+  select rev into cur from docs where id = uid for update;
+  if cur is null then
+    if p_rev <> 0 then return jsonb_build_object('conflict', true, 'rev', 0); end if;
+    insert into docs (id, data, rev) values (uid, p_data, 1);
+    return jsonb_build_object('rev', 1);
+  end if;
+  if cur <> p_rev then return jsonb_build_object('conflict', true, 'rev', cur); end if;
+  update docs set data = p_data, rev = cur + 1, updated_at = now() where id = uid;
+  return jsonb_build_object('rev', cur + 1);
+end $$;
+
+-- Geteilte Termine: höchstens 2000 pro Konto
+create or replace function public.create_share(p_id uuid, p_kind text, p_data jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if jsonb_typeof(p_data) <> 'object' or pg_column_size(p_data) > 16000 then return jsonb_build_object('error', 'big'); end if;
+  if exists (select 1 from shares where id = p_id and owner = me()) then
+    return jsonb_build_object('rev', (select rev from shares where id = p_id));
+  end if;
+  if (select count(*) from shares where owner = me() and not deleted) >= 2000 then return jsonb_build_object('error', 'limit'); end if;
+  insert into shares (id, owner, kind, data) values (p_id, me(), p_kind, p_data);
+  return jsonb_build_object('rev', 1);
+exception when unique_violation then
+  if exists (select 1 from shares where id = p_id and owner = me()) then
+    return jsonb_build_object('rev', (select rev from shares where id = p_id));
+  end if;
+  return jsonb_build_object('error', 'exists');
+end $$;
+
+-- Gruppenspeicher: zusätzlich höchstens 2000 Dateien pro Gruppe (auch angemeldete, die nie hochgeladen wurden)
+create or replace function public.g_file_add(p_group uuid, p_path text, p_bytes bigint) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := me(); used bigint;
+begin
+  if not public.g_member(p_group) then return jsonb_build_object('error', 'forbidden'); end if;
+  if p_path is null or split_part(p_path, '/', 1) <> p_group::text or p_path !~ '^[0-9a-f-]{36}/[A-Za-z0-9-]{8,64}$' then return jsonb_build_object('error', 'path'); end if;
+  if p_bytes is null or p_bytes <= 0 or p_bytes > 10485760 then return jsonb_build_object('error', 'big'); end if;
+  if exists (select 1 from group_files where path = p_path) then
+    if exists (select 1 from group_files where path = p_path and author = uid) then return jsonb_build_object('ok', true, 'used', public.g_used(p_group)); end if;
+    return jsonb_build_object('error', 'path');
+  end if;
+  perform pg_advisory_xact_lock(hashtext(p_group::text));
+  used := public.g_used(p_group);
+  if used + p_bytes > 209715200 or (select count(*) from group_files where group_id = p_group) >= 2000 then return jsonb_build_object('error', 'full', 'used', used); end if;
+  insert into group_files (path, group_id, author, bytes) values (p_path, p_group, uid, p_bytes);
+  return jsonb_build_object('ok', true, 'used', used + p_bytes);
+end $$;
+
+-- Eigene Fotos und Sprachmemos: höchstens 500 MB und 5000 Dateien pro Konto
+create or replace function public.media_room() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select count(*) < 5000 and coalesce(sum((o.metadata->>'size')::bigint), 0) < 524288000
+  from storage.objects o where o.bucket_id = 'media' and (storage.foldername(o.name))[1] = auth.uid()::text
+$$;
+revoke execute on function public.media_room() from public, anon;
+grant execute on function public.media_room() to authenticated;
+
+drop policy if exists "media own insert" on storage.objects;
+create policy "media own insert" on storage.objects for insert to authenticated with check (bucket_id = 'media' and (storage.foldername(name))[1] = auth.uid()::text and public.media_room());
+
+-- Konto löschen (nur die Server-Funktion): eigene Gruppenbeiträge und Reaktionen verschwinden, gemeinsame Seiten bleiben bei der Gruppe.
+-- Erst srv_account_gfiles: Pfade der eigenen Gruppendateien zum Löschen im Speicher. Danach srv_account_cleanup.
+create or replace function public.srv_account_gfiles(p_id uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(path), '[]'::jsonb) from group_files where author = p_id
+$$;
+
+create or replace function public.srv_account_cleanup(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare g uuid;
+begin
+  update group_posts set deleted = true, text = '', media = '[]'::jsonb, updated_at = now() where author = p_id and not deleted;
+  delete from group_reactions where user_id = p_id or post_id in (select id from group_posts where author = p_id);
+  delete from group_files where author = p_id;
+  -- Gruppen, die die Person angelegt hat, bekommen ein neues Ersteller-Mitglied (oder sind leer und gelöscht)
+  update group_members set status = 'left', updated_at = now() where user_id = p_id and status in ('pending', 'accepted');
+  for g in select id from groups where owner = p_id loop
+    perform public.g_fix_owner(g);
+  end loop;
+  update groups set updated_at = now() where id in (select group_id from group_members where user_id = p_id);
+end $$;
+
+-- Anmelden mit einer unbekannten E-Mail sperrt genauso nach 5 Versuchen wie bei einem echten Konto:
+-- So verrät die Sperre nicht, ob es ein Konto gibt. Gespeichert wird nur ein Hash der E-Mail, höchstens 1 Tag.
+create table if not exists public.ghost_attempts (
+  key text primary key,
+  fails int not null default 0,
+  locked_until timestamptz,
+  updated_at timestamptz not null default now()
+);
+alter table public.ghost_attempts enable row level security;
+revoke all on public.ghost_attempts from anon, authenticated;
+
+create or replace function public.srv_ghost_try(p_key text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r ghost_attempts;
+begin
+  delete from ghost_attempts where updated_at < now() - interval '1 day';
+  insert into ghost_attempts (key) values (p_key) on conflict (key) do nothing;
+  select * into r from ghost_attempts where key = p_key for update;
+  if r.locked_until > now() then return jsonb_build_object('locked_until', r.locked_until); end if;
+  if r.fails + 1 >= 5 then
+    update ghost_attempts set fails = 0, locked_until = now() + interval '15 minutes', updated_at = now() where key = p_key;
+    return jsonb_build_object('ok', true, 'last', true, 'until', now() + interval '15 minutes');
+  end if;
+  update ghost_attempts set fails = r.fails + 1, locked_until = null, updated_at = now() where key = p_key;
+  return jsonb_build_object('ok', true, 'last', false);
+end $$;
+
+revoke execute on function public.srv_account_gfiles(uuid), public.srv_account_cleanup(uuid), public.srv_ghost_try(text) from public, anon, authenticated;
+grant execute on function public.srv_account_gfiles(uuid), public.srv_account_cleanup(uuid), public.srv_ghost_try(text) to service_role;
