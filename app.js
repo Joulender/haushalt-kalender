@@ -431,8 +431,17 @@ pageLayer.addEventListener('click', async e => {
 
 /* ---------- PIN ---------- */
 
-async function hashPin(pin, salt, algo = crypto.subtle ? 'sha256' : 'fnv') {
+// Neue PINs: PBKDF2 mit vielen Runden. Eine PIN hat nur 10 000 bzw. 1 Million Möglichkeiten; ein schneller Hash
+// (SHA-256) ließe sich aus einer kopierten Sicherung in unter einer Sekunde durchprobieren, so dauert jeder Versuch spürbar.
+const PIN_ITER = 150000;
+async function hashPin(pin, salt, algo = crypto.subtle ? 'pbkdf2' : 'fnv') {
   const data = new TextEncoder().encode(`${salt}:${pin}`);
+  if (algo === 'pbkdf2') {
+    if (!crypto.subtle) throw new Error('algo');
+    const base = await crypto.subtle.importKey('raw', data, 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(`hk-pin:${salt}`), iterations: PIN_ITER }, base, 256);
+    return { algo: 'pbkdf2', hash: [...new Uint8Array(bits)].map(b => b.toString(16).padStart(2, '0')).join('') };
+  }
   if (algo === 'sha256') {
     if (!crypto.subtle) throw new Error('algo');
     const buf = await crypto.subtle.digest('SHA-256', data);
@@ -455,8 +464,13 @@ async function checkPin(profile, pin, askServer = true) {
   // PIN auf einem anderen Gerät geändert: Solange der Server erreichbar ist, gilt nur noch die neue
   const online = askServer && typeof acctNewPin === 'function' ? await acctNewPin(profile, pin) : null;
   if (online !== null) return online;
-  const { hash } = await hashPin(pin, p.salt, p.algo);
-  return hash === p.hash;
+  const { hash } = await hashPin(pin, p.salt, p.algo || 'sha256');
+  const ok = hash === p.hash;
+  // Alte, schnelle Hashes beim nächsten richtigen Entsperren auf PBKDF2 umstellen
+  if (ok && p.algo !== 'pbkdf2' && crypto.subtle) {
+    try { profile.pin = await makePin(pin); await DB.put('profiles', profile); } catch { /* bleibt beim alten */ }
+  }
+  return ok;
 }
 
 /* ---------- Daten laden ---------- */
@@ -3336,7 +3350,7 @@ function pinFailed(pid) {
   st.fails = (st.fails || 0) + 1;
   if (st.fails >= 5) {
     const r = st.r || 0;
-    Object.assign(st, { fails: 0, slow: 0, r: r + 1, until: Date.now() + PIN_WAIT[Math.min(r, PIN_WAIT.length - 1)] * 1000 });
+    Object.assign(st, { fails: 0, r: r + 1, until: Date.now() + PIN_WAIT[Math.min(r, PIN_WAIT.length - 1)] * 1000 });
   }
   setPinState(pid, st);
   return st;

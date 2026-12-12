@@ -687,7 +687,12 @@ async function acctSignOut() {
     for (const [k, v] of Object.entries(saved)) if (v !== null) store.set(k, v);
     await loadProfiles();
     if (S.screen === 'profiles') render();
-  }, () => (typeof gmWipe === 'function' ? gmWipe(pid) : null));
+  }, () => {
+    // Erst wenn „Rückgängig“ vorbei ist: Sitzung auch auf dem Server beenden, damit ein kopierter Schlüssel nichts mehr taugt
+    const at = saved[acctKey(pid)]?.at;
+    if (at) sbFetch('/auth/v1/logout?scope=local', { method: 'POST', headers: { Authorization: `Bearer ${at}` } }).catch(() => {});
+    return typeof gmWipe === 'function' ? gmWipe(pid) : null;
+  });
 }
 
 // Konto endgültig löschen: Server-Daten weg, das Profil bleibt nur auf diesem Gerät (mit Rückgängig, solange die Meldung steht)
