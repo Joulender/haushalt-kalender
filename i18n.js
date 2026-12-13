@@ -1584,4 +1584,9 @@ const EN = {
   'Deine Daten sind zu groß für den Abgleich (über 10 MB). Sie bleiben auf diesem Gerät.': 'Your data is too large to sync (over 10 MB). It stays on this device.',
   'Nicht eingeladen: {n}. Du hast in kurzer Zeit sehr viele Einladungen verschickt. Versuch es in einer Stunde wieder.': 'Not invited: {n}. You sent a lot of invitations in a short time. Try again in an hour.',
   'Eine Datei ist zu groß für den Abgleich (über 25 MB). Sie bleibt nur auf diesem Gerät.': 'A file is too large to sync (over 25 MB). It stays on this device only.',
+  '<b>Die App ist umgezogen.</b>': '<b>The app has moved.</b>',
+  'Profile mit Konto: Öffne die neue Adresse und melde dich dort mit E-Mail und PIN an. Profile ohne Konto: Öffne das Profil hier, speichere ein Backup und lies es dort wieder ein.': 'Profiles with an account: open the new address and sign in there with email and PIN. Profiles without an account: open the profile here, save a backup and restore it there.',
+  'Dein Profil hat ein Konto: Öffne die neue Adresse und melde dich dort mit E-Mail und PIN an. Alles kommt mit.': 'Your profile has an account: open the new address and sign in there with email and PIN. Everything comes along.',
+  'Dieses Profil hat kein Konto. Speichere hier ein Backup, öffne die neue Adresse, leg dort ein Profil an und lies das Backup über das Profilmenü wieder ein.': 'This profile has no account. Save a backup here, open the new address, create a profile there and restore the backup from the profile menu.',
+  'Zur neuen Adresse': 'Go to the new address',
 };

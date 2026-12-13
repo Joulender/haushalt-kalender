@@ -2351,3 +2351,9 @@ button.diary-date { font: inherit; color: inherit; background: none; }
   .install-hint { grid-template-columns: 1fr auto; align-items: center; gap: 8px 12px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; }
   .install-hint p { margin: 0; }
 }
+
+/* Umzugs-Hinweis auf der alten Adresse */
+.moved-hint, .install-hint.moved-hint { background: var(--accent-soft); grid-template-columns: 1fr; font-size: 14.5px; }
+.moved-actions a.btn { text-decoration: none; }
+.moved-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.welcome .moved-hint { margin: 4px 0 8px; text-align: left; width: 100%; }

@@ -543,6 +543,7 @@ function renderProfiles() {
       <div class="welcome-mark" aria-hidden="true">${ICON.cal}</div>
       <h1 class="welcome-title">Haushalt</h1>
       <p class="welcome-lead">${T(has ? 'Wähle dein Profil.' : sbReady() ? 'Halte fest, wann du was im Haushalt gemacht hast, und schreib Tagebuch. Leg zuerst dein Konto an oder melde dich mit deiner E-Mail an.' : 'Halte fest, wann du was im Haushalt gemacht hast, und schreib Tagebuch. Leg zuerst dein Profil an.')}</p>
+      ${movedHintHTML()}
       ${has ? `<ul class="plist">${S.profiles.map(p => `
         <li><button class="pbtn" data-action="pick-profile" data-id="${p.id}">
           ${avatar(p, 'lg')}<span class="pname">${esc(p.name)}</span>
@@ -631,7 +632,26 @@ const sbReady = () => typeof sbOn === 'function' && sbOn();
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
+// Die App ist umgezogen: Auf der alten Adresse steht nur noch der Hinweis, wie die Daten mitkommen
+const NEW_HOME = 'https://joulender.github.io/haushalt-kalender/';
+const isOldHome = () => location.hostname === 'racccoooooon.github.io';
+function movedHintHTML() {
+  if (!isOldHome()) return '';
+  const inApp = !!S.profile;
+  const how = !inApp ? 'Profile mit Konto: Öffne die neue Adresse und melde dich dort mit E-Mail und PIN an. Profile ohne Konto: Öffne das Profil hier, speichere ein Backup und lies es dort wieder ein.'
+    : hasAcct() ? 'Dein Profil hat ein Konto: Öffne die neue Adresse und melde dich dort mit E-Mail und PIN an. Alles kommt mit.'
+    : 'Dieses Profil hat kein Konto. Speichere hier ein Backup, öffne die neue Adresse, leg dort ein Profil an und lies das Backup über das Profilmenü wieder ein.';
+  return `<aside class="install-hint moved-hint" role="status">
+    <p>${T('<b>Die App ist umgezogen.</b>')} ${T(how)}</p>
+    <div class="moved-actions">
+      <a class="btn primary sm" href="${NEW_HOME}" rel="noopener">${T('Zur neuen Adresse')}</a>
+      ${inApp && !hasAcct() ? `<button class="btn soft sm" data-action="export">${T('Backup speichern')}</button>` : ''}
+    </div>
+  </aside>`;
+}
+
 function installHintHTML() {
+  if (isOldHome()) return movedHintHTML();
   if (!isIOS() || isStandalone()) return '';
   if (Date.now() - store.get('hk.hintHidden', 0) < 14 * 86400000) return '';
   return `<aside class="install-hint">
