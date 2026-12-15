@@ -718,6 +718,8 @@ end $$;
 create or replace function public.g_files_gone(p_group uuid, p_paths text[]) returns void
 language sql security definer set search_path = public as $$
   delete from group_files f where f.group_id = p_group and f.path = any(p_paths)
+    -- Nur wer zur Gruppe gehört oder gehört hat (auch nach Verlassen oder Löschen der Gruppe), nicht Fremde
+    and exists (select 1 from group_members m where m.group_id = p_group and m.user_id = me())
     and not exists (select 1 from storage.objects o where o.bucket_id = 'gmedia' and o.name = f.path)
     and (f.post_id is null or exists (select 1 from groups g where g.id = p_group and g.deleted) or not exists (select 1 from group_posts p where p.id = f.post_id and not p.deleted))
 $$;
@@ -1213,3 +1215,15 @@ end $$;
 
 revoke execute on function public.dk_put(uuid, jsonb), public.dk_drop(uuid), public.g_keys(uuid), public.g_key_put(uuid, int, boolean, uuid, jsonb) from public, anon;
 grant execute on function public.dk_put(uuid, jsonb), public.dk_drop(uuid), public.g_keys(uuid), public.g_key_put(uuid, int, boolean, uuid, jsonb) to authenticated;
+
+/* ---------- Indizes auf Fremdschlüsseln (2026-12-15) ---------- */
+-- Ändert keine Daten und lässt sich jederzeit mit DROP INDEX zurücknehmen.
+create index if not exists blocks_blocked on public.blocks (blocked);
+create index if not exists group_files_author on public.group_files (author);
+create index if not exists group_pages_author on public.group_pages (author);
+create index if not exists group_pages_edited_by on public.group_pages (edited_by);
+create index if not exists group_posts_author on public.group_posts (author);
+create index if not exists group_reactions_user on public.group_reactions (user_id);
+create index if not exists groups_owner on public.groups (owner);
+create index if not exists shares_owner on public.shares (owner);
+create index if not exists group_keys_user on public.group_keys (user_id);

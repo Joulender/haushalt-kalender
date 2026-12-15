@@ -298,6 +298,8 @@ const EN = {
  "Nein, offen lassen": "No, keep open",
  "Neue Notiz": "New note",
  "Neue PIN": "New PIN",
+ "Neue Version verfügbar. Kurz neu laden, damit alles zusammenpasst.": "A new version is available. Reload briefly so everything fits together.",
+ "Neu laden": "Reload",
  "Neue Änderungen werden dann nicht mehr online gesichert. Was schon gesichert ist, bleibt im Online-Speicher.": "New changes will no longer be backed up online. What’s already backed up stays in the online storage.",
  "Neuer Termin": "New task",
  "Neuer Termin um {t} Uhr": "New task at {t}",

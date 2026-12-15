@@ -7660,8 +7660,26 @@ async function init() {
     if (wait > 0) setTimeout(() => { if (S.screen === 'lock') renderLock(); }, wait);
   }
   else { S.screen = 'profiles'; render(); }
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').then(swWatch).catch(() => {});
   preloadMap();
+}
+
+// Neue App-Version: Bleibt die App lange offen (z. B. als Home-Bildschirm-App), läuft sonst tagelang der alte Code weiter.
+// Beim Zurückkehren in die App wird nach einer neuen Version gesucht; übernimmt sie, kommt ein Hinweis mit „Neu laden“.
+function swWatch(reg) {
+  const had = !!navigator.serviceWorker.controller;
+  let shown = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had || shown) return;
+    shown = true;
+    toastAct(T('Neue Version verfügbar. Kurz neu laden, damit alles zusammenpasst.'), 'Neu laden', () => location.reload());
+  });
+  let last = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || Date.now() - last < 30 * 60000) return;
+    last = Date.now();
+    reg.update().catch(() => {});
+  });
 }
 
 // Wer die Karte schon einmal geöffnet hat, bekommt die Kartenbibliothek nach dem Start im Hintergrund,

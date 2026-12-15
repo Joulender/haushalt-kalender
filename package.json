@@ -1,0 +1,11 @@
+{
+  "name": "haushalt-kalender",
+  "private": true,
+  "description": "Nur für die automatischen Tests. Die App selbst braucht keinen Build-Schritt.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

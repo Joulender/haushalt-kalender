@@ -56,3 +56,12 @@ Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: *
 | Datei | Wofür |
 |---|---|
 | `supabase/migrations/2026-12-15_gruppen_e2e.sql` | Ende-zu-Ende-Verschlüsselung für Gruppen (ab hk-v64). Ohne sie läuft die App wie bisher, nur der Schalter „Ende-zu-Ende verschlüsseln“ erscheint nicht. |
+| `supabase/migrations/2026-12-15_indizes_und_rechte.sql` | 9 fehlende Indizes (schneller bei vielen Gruppen und Einträgen) und `g_files_gone` nur noch für Gruppenmitglieder. **Nach** der Gruppen-E2E-Datei einspielen. |
+
+## Server-Funktion `account`: erlaubte Adressen
+
+Die Funktion antwortet Browsern nur noch, wenn die App von `https://joulender.github.io` (oder zum Testen von `localhost`) kommt. Zieht die App auf eine eigene Domain um, in **Edge Functions → Secrets** das Secret `ALLOWED_ORIGINS` anlegen, z. B. `https://nestplan.de,https://www.nestplan.de`, und die Funktion neu bereitstellen.
+
+## Automatische Tests
+
+`npm install`, `npx playwright install chromium`, dann `npm test`. Die Tests laufen ohne Konto und schicken nichts an Supabase. Bei jedem Pull Request laufen sie auch automatisch auf GitHub (Reiter „Actions“).
