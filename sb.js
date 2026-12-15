@@ -181,6 +181,12 @@ async function e2eOpen(pid, sealed) {
   throw new CloudError(e2eNeedText(), 423);
 }
 const e2eAsked = new Set();
+// „Passwort anzeigen“ für alle Passwortfelder im Fenster (gegen Vertipper)
+const pwShowHTML = () => `<label class="check-row pw-show"><input type="checkbox" data-showpw><span>${T('Passwort anzeigen')}</span></label>`;
+document.addEventListener('change', e => {
+  if (!e.target.matches?.('[data-showpw]')) return;
+  e.target.closest('form')?.querySelectorAll('input[data-pw]').forEach(i => { i.type = e.target.checked ? 'text' : 'password'; });
+});
 // Rundenzahl kommt vom Server: begrenzen, sonst ließe sich das Gerät mit einem Riesenwert einfrieren
 const e2eIter = n => Math.min(Math.max(Number(n) || KDF_ITER, 100000), 5000000);
 // Nachweis fürs Ausschalten: nur wer den Schlüssel hat, kann ihn erzeugen
@@ -216,7 +222,9 @@ async function e2eAskPass(sealed, { title = 'Verschlüsselungs-Passwort', text =
   const fd = await formDialog({
     title,
     body: `<p class="m-text">${T(text || 'Deine Daten sind Ende-zu-Ende-verschlüsselt. Gib das Verschlüsselungs-Passwort ein, das du beim Einschalten festgelegt hast.')}</p>
-      <div class="field"><label for="e2e-pass">${T('Verschlüsselungs-Passwort')}</label><input id="e2e-pass" name="pass" type="password" autocomplete="current-password" required></div>`,
+      <div class="field"><label for="e2e-pass">${T('Verschlüsselungs-Passwort')}</label><input id="e2e-pass" name="pass" type="password" data-pw autocomplete="current-password" required></div>
+      ${pwShowHTML()}
+      <details class="m-more"><summary>${T('Passwort vergessen?')}</summary><p class="help">${T('Auf einem Gerät, auf dem du noch angemeldet bist, kannst du im Profilmenü unter „Ende-zu-Ende-Verschlüsselung“ ein neues Passwort festlegen. Danach gibst du hier das neue ein. Ohne Passwort und ohne eines deiner Geräte lassen sich die verschlüsselten Daten nicht wiederherstellen.')}</p></details>`,
     ok: 'Entsperren',
     validate: async f => {
       dk = await e2eUnwrap(String(f.get('pass') || ''), sealed);
@@ -243,7 +251,8 @@ function e2ePassError(f) {
   const p1 = String(f.get('p1') || ''), p2 = String(f.get('p2') || '');
   if (p1.length < E2E_MIN) return { field: 'p1', msg: T('Mindestens {n} Zeichen.', { n: E2E_MIN }) };
   if (/^\d+$/.test(p1)) return { field: 'p1', msg: T('Nimm bitte nicht nur Ziffern, sondern auch Buchstaben.') };
-  if (new Set(p1.toLowerCase()).size < 6) return { field: 'p1', msg: T('Das Passwort ist zu leicht zu erraten. Nimm mehr verschiedene Zeichen, zum Beispiel einen kurzen Satz.') };
+  const low = p1.toLowerCase();
+  if (new Set(low).size < 6 || /^(.{2,})\1+$/.test(low) || /^(passwort|password|haushalt|kalender|123456|qwertz|qwerty)+[\d!.]*$/.test(low)) return { field: 'p1', msg: T('Das Passwort ist zu leicht zu erraten. Nimm mehr verschiedene Zeichen, zum Beispiel einen kurzen Satz.') };
   if (p1 !== p2) return { field: 'p2', msg: T('Die beiden Passwörter sind nicht gleich.') };
   return '';
 }
@@ -254,15 +263,25 @@ async function e2eDialog() {
   if (!a) return;
   if (a.e2eNeed) { e2eUnlock(pid); return; }
   if (a.e2e) {
-    const what = await confirmDialog({ title: 'Ende-zu-Ende-Verschlüsselung ist an', text: 'Nur deine Geräte können deine Daten auf dem Server lesen. Du kannst das Passwort ändern oder die Verschlüsselung ausschalten.', ok: 'Passwort ändern', extra: 'Ausschalten', cancel: 'Schließen', danger: false });
+    const what = await new Promise(resolve => {
+      openModal(`
+        <h2 class="m-title">${T('Ende-zu-Ende-Verschlüsselung ist an')}</h2>
+        <p class="m-text">${T('Nur deine Geräte können deine Daten auf dem Server lesen.')}</p>
+        <div class="plus-list">
+          <button class="plus-item" data-w="pw"><span class="pi-tx"><b>${T('Passwort ändern')}</b><small>${T('Deine Daten bleiben dabei verschlüsselt.')}</small></span></button>
+          <button class="plus-item danger" data-w="extra"><span class="pi-tx"><b>${T('Ausschalten')}</b><small>${T('Deine Daten liegen dann wieder unverschlüsselt auf dem Server.')}</small></span></button>
+        </div>
+        <div class="m-actions"><button class="btn soft" data-w="">${T('Schließen')}</button></div>`, { onClose: () => resolve(null) });
+      modalLayer.querySelectorAll('[data-w]').forEach(b => b.addEventListener('click', () => { modalClose = null; closeModal(); resolve(b.dataset.w || null); }));
+    });
     if (!what) return;
-    const pw = `<div class="field"><label for="e2e-old">${T('Bisheriges Verschlüsselungs-Passwort')}</label><input id="e2e-old" name="old" type="password" autocomplete="current-password" required></div>`;
+    const pw = `<div class="field"><label for="e2e-old">${T('Bisheriges Verschlüsselungs-Passwort')}</label><input id="e2e-old" name="old" type="password" data-pw autocomplete="current-password" required></div>`;
     const checkOld = async f => ((await e2eUnwrap(String(f.get('old') || ''), acct(pid).e2e)) === acct(pid).e2e.dk ? '' : { field: 'old', msg: T('Das Passwort stimmt nicht.') });
     if (what === 'extra') {
       // Ausschalten nur mit dem Passwort: Wer nur das entsperrte Gerät hat, soll nicht alles offenlegen können
       const fd = await formDialog({
         title: 'Verschlüsselung ausschalten?',
-        body: `<p class="m-text">${T('Deine Daten liegen dann wieder unverschlüsselt auf dem Server. Deine anderen Geräte übernehmen das beim nächsten Abgleich.')}</p>${pw}`,
+        body: `<p class="m-text">${T('Deine Daten liegen dann wieder unverschlüsselt auf dem Server. Deine anderen Geräte übernehmen das beim nächsten Abgleich.')}</p>${pw}${pwShowHTML()}`,
         ok: 'Ausschalten',
         validate: checkOld,
       });
@@ -277,8 +296,9 @@ async function e2eDialog() {
     const fd = await formDialog({
       title: 'Passwort ändern',
       body: `${pw}
-        <div class="field"><label for="e2e-p1">${T('Neues Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" autocomplete="new-password" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
-        <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" autocomplete="new-password" required></div>`,
+        <div class="field"><label for="e2e-p1">${T('Neues Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" data-pw autocomplete="new-password" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
+        <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" data-pw autocomplete="new-password" required></div>
+        ${pwShowHTML()}`,
       ok: 'Passwort ändern',
       validate: async f => (await checkOld(f)) || e2ePassError(f),
     });
@@ -292,10 +312,14 @@ async function e2eDialog() {
   }
   const fd = await formDialog({
     title: 'Ende-zu-Ende-Verschlüsselung',
-    body: `<p class="m-text">${T('Deine Termine, Notizen, dein Tagebuch, Fotos und Sprachmemos werden auf diesem Gerät verschlüsselt, bevor sie zum Server gehen. Dort kann sie dann nur lesen, wer dein Passwort oder eines deiner Geräte hat. Der Server sieht weiter, wann abgeglichen wird und wie groß die Daten sind. Ältere, unverschlüsselte Stände können noch eine Weile in den Server-Sicherungen liegen.')}</p>
-      <p class="m-text">${T('Was du mit anderen teilst (geteilte Termine, Gruppen in „Gemeinsam“), bleibt für den Server lesbar, damit die anderen es sehen.')}</p>
-      <div class="field"><label for="e2e-p1">${T('Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" autocomplete="new-password" minlength="${E2E_MIN}" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
-      <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" autocomplete="new-password" required></div>
+    body: `<p class="m-text">${T('Deine Termine, Notizen, dein Tagebuch, Fotos und Sprachmemos werden vor dem Hochladen verschlüsselt. Auf dem Server kann sie dann nur lesen, wer dein Passwort oder eines deiner Geräte hat.')}</p>
+      <details class="m-more"><summary>${T('Mehr erfahren')}</summary>
+        <p class="help">${T('Der Server sieht weiter, wann abgeglichen wird und wie groß die Daten sind. Ältere, unverschlüsselte Stände können noch eine Weile in den Server-Sicherungen liegen.')}</p>
+        <p class="help">${T('Was du mit anderen teilst (geteilte Termine, Gruppen in „Gemeinsam“), bleibt für den Server lesbar, damit die anderen es sehen.')}</p>
+      </details>
+      <div class="field"><label for="e2e-p1">${T('Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" data-pw autocomplete="new-password" minlength="${E2E_MIN}" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
+      <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" data-pw autocomplete="new-password" required></div>
+      ${pwShowHTML()}
       <label class="check-row"><input type="checkbox" name="ok"><span><b>${T('Ich habe mir das Passwort notiert')}</b><small>${T('Du brauchst es auf jedem neuen Gerät. Ohne Passwort und ohne eines deiner Geräte sind die Daten auf dem Server nicht mehr zu öffnen.')}</small></span></label>
       <p class="help">${T('Auf deinen Geräten bleiben die Daten wie bisher lesbar. Sichere sie mit einer PIN und der Bildschirmsperre.')}</p>`,
     ok: 'Einschalten',
@@ -1808,7 +1832,7 @@ function friendsBodyHTML() {
   const all = friendList(), none = friendsIn(null).length;
   if (frFilter !== 'all' && !(frFilter === 'none' && none) && !fcatById(frFilter)) frFilter = 'all';
   // Jede Person nur einmal (A–Z), die Kategorien filtern
-  const chips = [['all', T('Alle'), all.length, ''], ...fcatList().map(c => [c.id, fcatName(c), friendsIn(c.id).length, colorOf(c.color)]), ...(none ? [['none', T('Ohne Kategorie'), none, '']] : [])];
+  const chips = [['all', T('Alle'), all.length, ''], ...fcatList().map(c => [c.id, fcatName(c), friendsIn(c.id).length, colorOf(c.color)]).filter(([k, , n]) => n || frFilter === k), ...(none ? [['none', T('Ohne Kategorie'), none, '']] : [])];
   return `
     <p class="m-text">${T('Trag Personen mit ihrer öffentlichen ID ein. Beim Teilen setzt du dann nur noch Häkchen. Wer eingetragen ist, merkt davon nichts, und deine Kategorien sieht nur du.')}</p>
     <div class="plus-list">

@@ -2412,3 +2412,12 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 @media (max-width: 899px) { .side-logo { display: none; } }
 .gm-friends .fr-chips { flex-wrap: wrap; overflow: visible; }
 .ev-sub { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 6px; }
+
+/* ================= Nach dem Test (hk-v62) ================= */
+.plus-item.danger b { color: var(--danger); }
+.m-more { margin: 4px 0 10px; }
+.m-more summary { cursor: pointer; color: var(--accent); font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+.m-more .help { margin: 4px 0 8px; }
+.pw-show { margin: -4px 0 8px; }
+.skip-link { position: absolute; left: 8px; top: -60px; z-index: 100; padding: 10px 14px; border-radius: 10px; background: var(--ink); color: var(--surface); font-weight: 600; }
+.skip-link:focus { top: calc(var(--safe-t) + 8px); }

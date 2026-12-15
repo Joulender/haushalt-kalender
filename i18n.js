@@ -1639,4 +1639,17 @@ const EN = {
   "Deine Änderungen ließen sich nicht speichern. Der Hinweis steht auf der Seite.": "Your changes could not be saved. The note is on the page.",
   "Ort und Details speichern sofort. Alles andere wird beim Schließen gespeichert.": "Place and details save right away. Everything else is saved when you close.",
   "Haken, Ort und Details speichern sofort. Uhrzeit und alles andere werden beim Schließen gespeichert.": "Ticks, place and details save right away. Time and everything else are saved when you close.",
+  // hk-v62
+  "Passwort anzeigen": "Show password",
+  "Passwort vergessen?": "Forgot the password?",
+  "Auf einem Gerät, auf dem du noch angemeldet bist, kannst du im Profilmenü unter „Ende-zu-Ende-Verschlüsselung“ ein neues Passwort festlegen. Danach gibst du hier das neue ein. Ohne Passwort und ohne eines deiner Geräte lassen sich die verschlüsselten Daten nicht wiederherstellen.": "On a device where you are still signed in, you can set a new password in the profile menu under “End-to-end encryption”. Then enter the new one here. Without the password and without one of your devices, the encrypted data cannot be recovered.",
+  "Nur deine Geräte können deine Daten auf dem Server lesen.": "Only your devices can read your data on the server.",
+  "Deine Daten bleiben dabei verschlüsselt.": "Your data stays encrypted.",
+  "Deine Daten liegen dann wieder unverschlüsselt auf dem Server.": "Your data will be stored unencrypted on the server again.",
+  "Deine Termine, Notizen, dein Tagebuch, Fotos und Sprachmemos werden vor dem Hochladen verschlüsselt. Auf dem Server kann sie dann nur lesen, wer dein Passwort oder eines deiner Geräte hat.": "Your events, notes, diary, photos and voice memos are encrypted before upload. On the server, only someone with your password or one of your devices can read them.",
+  "Mehr erfahren": "Learn more",
+  "Der Server sieht weiter, wann abgeglichen wird und wie groß die Daten sind. Ältere, unverschlüsselte Stände können noch eine Weile in den Server-Sicherungen liegen.": "The server still sees when you sync and how large the data is. Older unencrypted versions may remain in the server backups for a while.",
+  "Noch nicht angelegt": "Not created yet",
+  "Du hast etwas eingetragen, aber noch nicht angelegt.": "You entered something but have not created it yet.",
+  "Zu den Bereichen": "Skip to sections",
 };

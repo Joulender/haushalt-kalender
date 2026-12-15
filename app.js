@@ -590,6 +590,7 @@ function renderApp() {
   document.body.dataset.screen = 'app';
   const p = S.profile;
   appEl.innerHTML = `
+    <a class="skip-link" href="#" data-action="skip-nav">${T('Zu den Bereichen')}</a>
     <header class="topbar">
       <span class="topbar-title">${T({ calendar: 'Kalender', diary: 'Tagebuch', shared: 'Gemeinsam', notes: 'Notizen', map: 'Karte' }[S.view])}</span>
       ${typeof bellHTML === 'function' ? bellHTML() : ''}
@@ -2713,7 +2714,7 @@ function entryViewHTML(e) {
     <dl class="ev-facts">
       <div><dt>${ICON.cal}<span class="sr">${T('Datum')}</span></dt><dd>${esc(when)}${t ? `<br><b>${fmtTime(t)}</b>` : ''}${tag ? ` <span class="tag">${tag}</span>` : ''}</dd></div>
       ${r ? `<div><dt>${ICON_REPEAT}<span class="sr">${T('Wiederkehrend')}</span></dt><dd>${esc(recurText(r))}${n.pause ? T(' · Wiederholungen pausiert') : ''}</dd></div>` : ''}
-      ${e.loc ? `<div><dt>${ICON.pin}<span class="sr">${T('Ort')}</span></dt><dd>${esc(e.loc.name)}<div class="ev-btns">${routeBtn(e.loc)}${mapsLink(e.loc, 'btn ghost sm')}</div></dd></div>` : ''}
+      ${e.loc ? `<div><dt>${ICON.pin}<span class="sr">${T('Ort')}</span></dt><dd>${esc(e.loc.name)}<div class="ev-btns">${routeBtn(e.loc)}</div></dd></div>` : ''}
       ${n.link ? `<div><dt>${ICON.video}<span class="sr">${T('Online-Meeting')}</span></dt><dd><a class="btn soft sm" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${T('Beitreten')}</a></dd></div>` : ''}
     </dl>
     ${detailsPreview(e) ? `<section class="ev-details"><h3 class="ev-sub">${T('Details')}</h3>${detailsPreview(e)}</section>` : ''}
@@ -2727,6 +2728,9 @@ function openEntry(id) {
 function openEntryView(e) {
   if (!e || !noteById(e.noteId)) return;
   openModal(entryViewHTML(e), { label: 'ev-title' });
+  // Fokus auf den Titel, damit Enter nicht gleich „Schließen“ auslöst und Vorlesen mit dem Namen beginnt
+  const h = $('#ev-title', modalLayer);
+  if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
 }
 
 function openNotePage({ noteId = null, entryId = null, date = null, type = null, time = null, tpl = null } = {}) {
@@ -2778,9 +2782,11 @@ async function closeNotePage({ ask = true, fromPop = false } = {}) {
     // Zurück-Geste: den Verlaufseintrag gleich wiederherstellen, damit ein zweites Zurück nur die Frage schließt
     if (fromPop) { history.pushState({ hk: 'page' }, ''); fromPop = false; }
     NP.closing = true;
-    const drop = await confirmDialog({ title: 'Änderungen verwerfen?', text: 'Du hast etwas geändert, aber noch nicht gespeichert.', ok: 'Verwerfen', cancel: 'Weiter bearbeiten' });
+    const drop = await confirmDialog({ title: 'Noch nicht angelegt', text: 'Du hast etwas eingetragen, aber noch nicht angelegt.', ok: 'Verwerfen', extra: 'Anlegen', cancel: 'Weiter bearbeiten' });
     if (!NP) return;
     NP.closing = false;
+    // Anlegen: wie der Knopf; das Anlegen schließt die Seite selbst
+    if (drop === 'extra') { await saveNotePage(npForm()); return; }
     if (!drop) return;
   }
   flushDetails();
@@ -5522,7 +5528,7 @@ function formDialog({ title, body, ok, validate }) {
         fe.textContent = T(err.msg);
         if (!err.note) inp.setAttribute('aria-invalid', 'true');
         fe.id = `ferr-${err.field}`; inp.setAttribute('aria-describedby', fe.id);
-        (inp.closest('.field') || inp).after(fe);
+        (inp.closest('.field, .check-row') || inp).after(fe);
         if (!err.note) inp.focus();
         fe.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         return;
@@ -6619,6 +6625,9 @@ async function listCheck(el) {
   await saveDetails(id, toggleLineText(e[field] || '', i), field);
   if (field === 'sdetails' || e.dShare) sharePush();
   refreshAll();
+  // In der Termin-Ansicht den neuen Stand gleich zeigen (sonst nimmt ein zweiter Tipp den Haken unbemerkt wieder weg)
+  const ev = $('.ev-details', modalLayer);
+  if (ev && !modalLayer.hidden) { ev.innerHTML = `<h3 class="ev-sub">${T('Details')}</h3>${detailsPreview(e)}`; ev.querySelector(`[data-line="${i}"]`)?.focus({ preventScroll: true }); }
   // Gerade den letzten Punkt abgehakt: anbieten, den ganzen Termin abzuhaken
   if (!wasAll && all() && e.status === 'planned' && !noCheck(e)) {
     const n = noteById(e.noteId);
@@ -6955,6 +6964,7 @@ const actions = {
   },
   'entry-edit': el => openEntry(el.dataset.id),
   'np-done': () => closeNotePage(),
+  'skip-nav': () => $('.tabbar .tab[aria-current=page]')?.focus(),
   'entry-view-edit': el => { const id = el.dataset.id; closeModal(); openNotePage({ entryId: id }); },
   'entry-time-clear': el => setEntryTime(el.dataset.id, null),
   // Tag: vorhandene Notiz mit einem Tipp eintragen (heute/früher erledigt, in der Zukunft geplant), ohne Uhrzeit
