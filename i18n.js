@@ -1666,4 +1666,11 @@ const EN = {
   "Ab jetzt können nur die Mitglieder Beiträge, Seiten, Fotos und Sprachmemos lesen, nicht der Server der App. Freie Seiten und deine eigenen Beiträge werden gleich neu verschlüsselt. Beiträge der anderen und Fotos, die schon da sind, bleiben wie bisher. Alle brauchen die neueste Version der App. Das lässt sich nicht wieder ausschalten.": "From now on only members can read posts, pages, photos and voice memos, not the app's server. Pages and your own posts are re-encrypted right away. Others' posts and photos already there stay as they are. Everyone needs the latest version of the app. This cannot be turned off again.",
   "Zum Einschalten brauchst du Internet.": "You need internet to turn this on.",
   "Verschlüsselte Seite": "Encrypted page",
+  " · bis {t}": " · until {t}",
+  "Beginn": "Start",
+  "Das Ende liegt vor dem Beginn.": "The end is before the start.",
+  "Duplizieren": "Duplicate",
+  "Entwurf wiederhergestellt": "Draft restored",
+  "{n} (Kopie {k})": "{n} (copy {k})",
+  "{n} (Kopie)": "{n} (copy)",
 };
