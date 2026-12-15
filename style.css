@@ -2469,6 +2469,18 @@ form:has([name=ntype][value=note]:checked) .no-note { display: none !important; 
 .remind-field > label svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .remind-field select { min-height: 44px; }
 
+/* ---------- Profilmenü: Einstellungen und Konto getrennt ---------- */
+.menu-tabs { display: flex; }
+.menu-tabs > button { flex: 1; justify-content: center; position: relative; }
+.menu-tabs > button[aria-selected=true] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+.tab-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--danger); vertical-align: middle; }
+.menu-pane { display: grid; gap: 14px; }
+.menu-pane[hidden] { display: none; }
+.menu-h { margin: 6px 4px -6px; font-size: 13px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.rk-key { font: 700 clamp(14px, 4.2vw, 18px)/1.4 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .05em; text-align: center; padding: 14px; border: 2px dashed var(--line); border-radius: 12px; user-select: all; word-break: break-word; }
+.rk-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.rk-in { font-family: ui-monospace, Menlo, Consolas, monospace; text-transform: uppercase; letter-spacing: .04em; }
+
 /* Listen: „Alle Haken zurücksetzen“ neben „Neuer Punkt“ */
 .lt-foot { display: flex; align-items: center; gap: 12px; }
 .lt-foot .lt-add { flex: 1; }

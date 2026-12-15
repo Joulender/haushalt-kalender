@@ -153,7 +153,7 @@ async function e2eUnwrap(pass, sealed) {
 async function e2eSeal(pid, doc) {
   const k = acct(pid).e2e;
   const ct = await encryptBytes(k.dk, textBytes(JSON.stringify(doc)));
-  return { e2e: 1, kdf: k.kdf, wk: k.wk, since: k.since, ct: bytesToB64(ct), savedAt: doc.savedAt };
+  return { e2e: 1, kdf: k.kdf, wk: k.wk, since: k.since, ...(k.rk ? { rk: k.rk } : {}), ct: bytesToB64(ct), savedAt: doc.savedAt };
 }
 async function e2eOpenWith(dk, sealed) {
   return JSON.parse(new TextDecoder().decode(await decryptBytes(dk, b64ToBytes(sealed.ct))));
@@ -165,7 +165,7 @@ async function e2eOpen(pid, sealed) {
   if (dk) {
     try {
       const doc = await e2eOpenWith(dk, sealed);
-      if (acct(pid).e2e.wk !== sealed.wk) patchAcct(pid, { e2e: { ...acct(pid).e2e, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since } });
+      if (acct(pid).e2e.wk !== sealed.wk || acct(pid).e2e.rk?.wk !== sealed.rk?.wk) patchAcct(pid, { e2e: { ...acct(pid).e2e, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since, rk: sealed.rk || null } });
       return doc;
     } catch { /* anderer Schlüssel: Passwort nötig */ }
   }
@@ -175,7 +175,7 @@ async function e2eOpen(pid, sealed) {
   if (old?.dk) {
     try { return await e2eOpenWith(old.dk, sealed); } catch { /* anderer Schlüssel */ }
   }
-  patchAcct(pid, { e2eNeed: { wk: sealed.wk, kdf: sealed.kdf, since: sealed.since } });
+  patchAcct(pid, { e2eNeed: { wk: sealed.wk, kdf: sealed.kdf, since: sealed.since, rk: sealed.rk || null } });
   // Von selbst nur fragen, wenn gerade kein Fenster und keine Seite offen ist; sonst steht es im Profilmenü
   if (pid === S.profile?.id && !e2eAsked.has(pid) && modalLayer.hidden && !NP) { e2eAsked.add(pid); setTimeout(() => { if (modalLayer.hidden && !NP) e2eUnlock(pid); }, 300); }
   throw new CloudError(e2eNeedText(), 423);
@@ -216,31 +216,133 @@ async function openBytes(pid, bytes) {
   return null;
 }
 
-// Fragt nach dem Verschlüsselungs-Passwort; liefert den ausgepackten Schlüssel oder null
+// Fragt nach dem Verschlüsselungs-Passwort; liefert { dk, wk, kdf } oder null.
+// Passwort vergessen: mit dem Wiederherstellungsschlüssel öffnen und gleich ein neues Passwort festlegen (dann neue wk/kdf).
 async function e2eAskPass(sealed, { title = 'Verschlüsselungs-Passwort', text = '' } = {}) {
-  let dk = null;
-  const fd = await formDialog({
+  let dk = null, useRk = false;
+  const p = formDialog({
     title,
     body: `<p class="m-text">${T(text || 'Deine Daten sind Ende-zu-Ende-verschlüsselt. Gib das Verschlüsselungs-Passwort ein, das du beim Einschalten festgelegt hast.')}</p>
       <div class="field"><label for="e2e-pass">${T('Verschlüsselungs-Passwort')}</label><input id="e2e-pass" name="pass" type="password" data-pw autocomplete="current-password" required></div>
       ${pwShowHTML()}
-      <details class="m-more"><summary>${T('Passwort vergessen?')}</summary><p class="help">${T('Auf einem Gerät, auf dem du noch angemeldet bist, kannst du im Profilmenü unter „Ende-zu-Ende-Verschlüsselung“ ein neues Passwort festlegen. Danach gibst du hier das neue ein. Ohne Passwort und ohne eines deiner Geräte lassen sich die verschlüsselten Daten nicht wiederherstellen.')}</p></details>`,
+      <details class="m-more"><summary>${T('Passwort vergessen?')}</summary>
+        ${sealed.rk?.wk ? `<p class="help">${T('Mit deinem Wiederherstellungsschlüssel (aus dem Ausdruck oder der gespeicherten Datei) öffnest du deine Daten und legst ein neues Passwort fest.')}</p><button type="button" class="btn soft sm" data-rk>${T('Mit Wiederherstellungsschlüssel öffnen')}</button>` : ''}
+        <p class="help">${T('Auf einem Gerät, auf dem du noch angemeldet bist, kannst du im Profilmenü unter „Ende-zu-Ende-Verschlüsselung“ ein neues Passwort festlegen. Danach gibst du hier das neue ein. Ohne Passwort, Wiederherstellungsschlüssel und eines deiner Geräte lassen sich die verschlüsselten Daten nicht wiederherstellen.')}</p></details>`,
     ok: 'Entsperren',
     validate: async f => {
       dk = await e2eUnwrap(String(f.get('pass') || ''), sealed);
       return dk ? '' : { field: 'pass', msg: T('Das Passwort stimmt nicht.') };
     },
   });
-  return fd && dk ? dk : null;
+  modalLayer.querySelector('[data-rk]')?.addEventListener('click', () => { useRk = true; closeModal(); });
+  const fd = await p;
+  if (fd && dk) return { dk, wk: sealed.wk, kdf: sealed.kdf };
+  return useRk ? rkRecover(sealed) : null;
+}
+
+/* ---------- Wiederherstellungsschlüssel ---------- */
+// 24 Zeichen aus 32 gut lesbaren (ohne 0/O, 1/I), also 120 Bit Zufall, in Vierergruppen. Er verpackt den Daten-Schlüssel
+// ein zweites Mal; am Server liegt nur diese Verpackung. Wer ihn hat, kann die Daten öffnen: wie ein Ersatzschlüssel aufbewahren.
+const RK_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const RK_ITER = 100000;
+const rkMake = () => [...crypto.getRandomValues(new Uint8Array(24))].map(x => RK_ABC[x & 31]).join('').match(/.{4}/g).join('-');
+const rkNorm = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+async function rkWrap(dk, key) {
+  const salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+  const wk = bytesToB64(await encryptBytes(await deriveKey(rkNorm(key), salt, RK_ITER), b64ToBytes(dk)));
+  return { wk, kdf: { salt, iter: RK_ITER }, at: Date.now() };
+}
+async function rkUnwrap(key, rk) {
+  if (rkNorm(key).length !== 24 || !rk?.wk) return null;
+  return e2eUnwrap(rkNorm(key), rk);
+}
+// Passwort vergessen: Schlüssel eingeben, neues Passwort festlegen
+async function rkRecover(sealed) {
+  let dk = null;
+  const fd = await formDialog({
+    title: 'Mit Wiederherstellungsschlüssel öffnen',
+    body: `<div class="field"><label for="rk-in">${T('Wiederherstellungsschlüssel')}</label><input id="rk-in" name="rk" class="rk-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" required></div>
+      <div class="field"><label for="e2e-p1">${T('Neues Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" data-pw autocomplete="new-password" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
+      <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" data-pw autocomplete="new-password" required></div>
+      ${pwShowHTML()}`,
+    ok: 'Öffnen',
+    validate: async f => {
+      dk = await rkUnwrap(f.get('rk'), sealed.rk);
+      return dk ? e2ePassError(f) : { field: 'rk', msg: T('Der Wiederherstellungsschlüssel passt nicht. Prüf die 24 Zeichen.') };
+    },
+  });
+  if (!fd || !dk) return null;
+  const salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+  const wk = bytesToB64(await encryptBytes(await deriveKey(String(fd.get('p1')), salt, KDF_ITER), b64ToBytes(dk)));
+  toast('Neues Passwort festgelegt');
+  return { dk, wk, kdf: { salt, iter: KDF_ITER } };
+}
+// Neuen Schlüssel erzeugen (ersetzt den alten), zeigen, drucken oder als Datei sichern
+async function rkCreate(pid) {
+  const k = acct(pid)?.e2e;
+  if (!k) return;
+  const key = rkMake();
+  const rk = await rkWrap(k.dk, key);
+  patchAcct(pid, { e2e: { ...acct(pid).e2e, rk }, lastHash: null });
+  if (typeof cloudSoon === 'function') cloudSoon(300);
+  await rkShow(pid, key);
+}
+function rkSheet(pid, key) {
+  const a = acct(pid) || {};
+  const d = new Date().toLocaleDateString(LOC());
+  return { d, handle: a.handle || '', text: `${T('Haushalt-Kalender: Wiederherstellungsschlüssel')}\n\n${key}\n\n${T('Konto')}: ${a.handle || ''}\n${T('Erstellt am {d}', { d })}\n\n${T('Damit öffnest du deine verschlüsselten Daten, wenn du dein Verschlüsselungs-Passwort vergessen hast: beim Entsperren auf „Passwort vergessen?“ und „Mit Wiederherstellungsschlüssel öffnen“ tippen.')}\n${T('Bewahre ihn sicher auf, getrennt vom Gerät, und gib ihn niemandem. Ein neuer Schlüssel macht diesen ungültig.')}\n` };
+}
+async function rkShow(pid, key) {
+  const sh = rkSheet(pid, key);
+  const done = formDialog({
+    title: 'Dein Wiederherstellungsschlüssel',
+    body: `<p class="m-text">${T('Damit kommst du an deine Daten, falls du das Verschlüsselungs-Passwort vergisst. Er wird nur jetzt angezeigt.')}</p>
+      <p class="rk-key" aria-label="${T('Wiederherstellungsschlüssel')}">${esc(key)}</p>
+      <div class="row rk-acts">
+        <button type="button" class="btn soft sm" data-rk-print>${T('Drucken')}</button>
+        <button type="button" class="btn soft sm" data-rk-file>${T('Als Datei sichern')}</button>
+        <button type="button" class="btn soft sm" data-rk-copy>${T('Kopieren')}</button>
+      </div>
+      <p class="help">${T('Bewahre ihn getrennt von deinen Geräten auf, zum Beispiel ausgedruckt bei deinen Unterlagen. Wer ihn hat, kann deine Daten öffnen.')}</p>
+      <label class="check-row"><input type="checkbox" name="ok"><span><b>${T('Ich habe den Schlüssel ausgedruckt oder sicher gespeichert')}</b></span></label>`,
+    ok: 'Fertig',
+    validate: f => (f.get('ok') ? '' : { field: 'ok', msg: T('Bitte bestätige, dass du den Schlüssel aufbewahrt hast.') }),
+  });
+  const m = modalLayer;
+  m.querySelector('[data-rk-print]')?.addEventListener('click', () => rkPrint(sh, key));
+  m.querySelector('[data-rk-file]')?.addEventListener('click', () => {
+    const url = URL.createObjectURL(new Blob([sh.text], { type: 'text/plain;charset=utf-8' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `${T('Wiederherstellungsschluessel')}-${sh.handle || 'haushalt'}.txt` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  });
+  m.querySelector('[data-rk-copy]')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(key); toast('Kopiert'); } catch { toast('Kopieren ging nicht. Markier den Schlüssel und kopier ihn selbst.'); }
+  });
+  await done;
+}
+// Drucken über ein unsichtbares Fenster, damit nur das Blatt gedruckt wird
+function rkPrint(sh, key) {
+  const fr = document.createElement('iframe');
+  fr.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0';
+  fr.srcdoc = `<!doctype html><html lang="${document.documentElement.lang}"><meta charset="utf-8"><title>${esc(T('Wiederherstellungsschlüssel'))}</title>
+    <body style="font:15px/1.5 system-ui,sans-serif;padding:32px;max-width:640px">
+    <h1 style="font-size:20px">${esc(T('Haushalt-Kalender: Wiederherstellungsschlüssel'))}</h1>
+    <p style="font:700 22px/1.4 ui-monospace,Menlo,monospace;letter-spacing:.06em;border:2px solid #000;border-radius:8px;padding:14px;text-align:center">${esc(key)}</p>
+    <p>${esc(T('Konto'))}: <b>${esc(sh.handle)}</b><br>${esc(T('Erstellt am {d}', { d: sh.d }))}</p>
+    <p>${esc(T('Damit öffnest du deine verschlüsselten Daten, wenn du dein Verschlüsselungs-Passwort vergessen hast: beim Entsperren auf „Passwort vergessen?“ und „Mit Wiederherstellungsschlüssel öffnen“ tippen.'))}</p>
+    <p>${esc(T('Bewahre ihn sicher auf, getrennt vom Gerät, und gib ihn niemandem. Ein neuer Schlüssel macht diesen ungültig.'))}</p></body></html>`;
+  fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch { /* Drucken nicht möglich */ } setTimeout(() => fr.remove(), 60000); };
+  document.body.append(fr);
 }
 
 async function e2eUnlock(pid = S.profile?.id) {
   const need = acct(pid)?.e2eNeed;
   if (!need) return;
-  const dk = await e2eAskPass(need);
-  if (!dk) return;
+  const got = await e2eAskPass(need);
+  if (!got) return;
   // Dateien neu hochladen: Was dieses Gerät vorher unverschlüsselt geschickt hat, wird so überschrieben
-  patchAcct(pid, { e2e: { dk, wk: need.wk, kdf: need.kdf, since: need.since }, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [], lastError: null });
+  patchAcct(pid, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: need.since, rk: need.rk || null }, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [], lastError: null });
   toast('Wird abgeglichen …');
   try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Alles abgeglichen'); }
   catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen.'); }
@@ -269,6 +371,7 @@ async function e2eDialog() {
         <p class="m-text">${T('Nur deine Geräte können deine Daten auf dem Server lesen.')}</p>
         <div class="plus-list">
           <button class="plus-item" data-w="pw"><span class="pi-tx"><b>${T('Passwort ändern')}</b><small>${T('Deine Daten bleiben dabei verschlüsselt.')}</small></span></button>
+          <button class="plus-item" data-w="rk"><span class="pi-tx"><b>${T(a.e2e.rk ? 'Neuer Wiederherstellungsschlüssel' : 'Wiederherstellungsschlüssel erstellen')}</b><small>${a.e2e.rk ? T('Erstellt am {d}. Ein neuer macht den alten ungültig.', { d: new Date(a.e2e.rk.at).toLocaleDateString(LOC()) }) : T('Empfohlen: zum Ausdrucken, falls du das Passwort vergisst')}</small></span></button>
           <button class="plus-item danger" data-w="extra"><span class="pi-tx"><b>${T('Ausschalten')}</b><small>${T('Deine Daten liegen dann wieder unverschlüsselt auf dem Server.')}</small></span></button>
         </div>
         <div class="m-actions"><button class="btn soft" data-w="">${T('Schließen')}</button></div>`, { onClose: () => resolve(null) });
@@ -277,6 +380,12 @@ async function e2eDialog() {
     if (!what) return;
     const pw = `<div class="field"><label for="e2e-old">${T('Bisheriges Verschlüsselungs-Passwort')}</label><input id="e2e-old" name="old" type="password" data-pw autocomplete="current-password" required></div>`;
     const checkOld = async f => ((await e2eUnwrap(String(f.get('old') || ''), acct(pid).e2e)) === acct(pid).e2e.dk ? '' : { field: 'old', msg: T('Das Passwort stimmt nicht.') });
+    if (what === 'rk') {
+      // Nur mit dem Passwort: Wer nur das entsperrte Gerät hat, soll keinen Ersatzschlüssel ziehen können
+      const fd = await formDialog({ title: 'Wiederherstellungsschlüssel', body: `<p class="m-text">${T('Gib zur Sicherheit dein Verschlüsselungs-Passwort ein.')}</p>${pw}${pwShowHTML()}`, ok: 'Weiter', validate: checkOld });
+      if (fd) await rkCreate(pid);
+      return;
+    }
     if (what === 'extra') {
       // Ausschalten nur mit dem Passwort: Wer nur das entsperrte Gerät hat, soll nicht alles offenlegen können
       const fd = await formDialog({
@@ -330,8 +439,12 @@ async function e2eDialog() {
   // Alles neu hochladen: das Dokument und alle Dateien, diesmal verschlüsselt (überschreibt die alten)
   patchAcct(pid, { e2e: k, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [] });
   toast('Wird verschlüsselt und abgeglichen …');
+  // Gleich einen Wiederherstellungsschlüssel zum Ausdrucken anbieten (wird mit dem ersten Abgleich hochgeladen)
+  const shown = rkMake();
+  patchAcct(pid, { e2e: { ...acct(pid).e2e, rk: await rkWrap(k.dk, shown) } });
   try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Verschlüsselung ist an'); }
   catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen. Er wird später erneut versucht.'); }
+  await rkShow(pid, shown);
 }
 
 /* ---------- Abgleich ---------- */
@@ -685,10 +798,11 @@ async function acctBringHome(res, pin) {
     let doc = r?.data || null;
     if (isSealed(doc)) {
       hideToast();
-      const dk = await e2eAskPass(doc, { text: 'Dein Konto ist Ende-zu-Ende-verschlüsselt. Gib dein Verschlüsselungs-Passwort ein, damit deine Daten auf dieses Gerät kommen.' });
-      if (!dk) throw new CloudError(T('Ohne Verschlüsselungs-Passwort lassen sich deine Daten nicht laden. Melde dich noch einmal an, wenn du es zur Hand hast.'), 423);
-      patchAcct(tmp, { e2e: { dk, wk: doc.wk, kdf: doc.kdf, since: doc.since } });
-      doc = await e2eOpenWith(dk, doc);
+      const got = await e2eAskPass(doc, { text: 'Dein Konto ist Ende-zu-Ende-verschlüsselt. Gib dein Verschlüsselungs-Passwort ein, damit deine Daten auf dieses Gerät kommen.' });
+      if (!got) throw new CloudError(T('Ohne Verschlüsselungs-Passwort lassen sich deine Daten nicht laden. Melde dich noch einmal an, wenn du es zur Hand hast.'), 423);
+      // Neues Passwort über den Wiederherstellungsschlüssel: beim nächsten Abgleich hochladen
+      patchAcct(tmp, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: doc.since, rk: doc.rk || null }, ...(got.wk !== doc.wk ? { lastHash: null } : {}) });
+      doc = await e2eOpenWith(got.dk, doc);
       toast('Daten werden geladen …');
     }
     const pid = doc?.profile?.id || uid();
