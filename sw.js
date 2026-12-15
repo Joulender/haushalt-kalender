@@ -1,5 +1,5 @@
 // Offline-Unterstützung: zuerst Netzwerk, sonst Cache. Dateien unter lib/ zuerst aus dem Cache.
-const CACHE = 'hk-v64';
+const CACHE = 'hk-v67';
 const SHELL = ['./', 'index.html', 'style.css', 'theme.js', 'i18n.js', 'config.js', 'db.js', 'holidays.js', 'app.js', 'sync.js', 'sb.js', 'gm.js', 'datenschutz.html', 'lib/leaflet.js', 'lib/leaflet.css', 'lib/world.json', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -35,4 +35,16 @@ self.addEventListener('fetch', e => {
       .then(res => res || fromCache().then(r => r || net))
       .catch(() => fromCache())
   );
+});
+
+// Tipp auf eine Erinnerung: die offene App holen und den Eintrag zeigen, sonst die App damit starten
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const d = e.notification.data || {};
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
+    const c = cs.find(x => 'focus' in x);
+    if (c) { c.postMessage({ type: 'hk-open', ...d }); return c.focus(); }
+    const q = new URLSearchParams({ open: d.noteId || '', e: d.eid || '', p: d.pid || '' });
+    return self.clients.openWindow(`./?${q}`);
+  }));
 });

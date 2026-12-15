@@ -2430,3 +2430,41 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 .gm-e2e { align-items: flex-start; }
 .gm-e2e span { display: flex; flex-direction: column; gap: 2px; }
 .gm-e2e small { color: var(--ink-2); font-size: 13px; line-height: 1.4; }
+
+/* Termin: Ganztägig, Von/Bis und Beginn/Ende (hk-v65) */
+.allday-row { margin: 2px 0 8px; }
+.allday-row b { font-weight: 600; }
+form:has([name=ntype][value=event]:checked) .first-date .dates .r-end { display: flex; }
+form:has([name=ntype][value=event]:checked) .first-date .times.k-day { display: flex; }
+form:has([name=ntype][value=event]:checked):has([name=allday]:checked) .first-date .times { display: none; }
+.ev-when .dates .field, .ev-when .times .field { flex: 1 1 140px; }
+.ev-when:has([name=eall]:checked) .times { display: none; }
+.np-form > .np-time { margin-bottom: 4px; }
+form:has([name=ntype][value=event]:checked) .allday-row.only-event { display: flex; }
+.ev-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; }
+.ev-tools .btn svg { width: 16px; height: 16px; }
+.btn.danger-t { color: var(--danger, #c0392b); }
+
+/* Kalender: Heute springt, Woche am Handy als Raster (hk-v66) */
+.today-jump { min-height: 40px; padding: 0 12px; margin-right: 4px; font-weight: 650; }
+.wk-style { flex: none; }
+.wk-style svg { width: 22px; height: 22px; }
+@media (max-width: 899px) {
+  .wgrid .wg-row { grid-template-columns: 34px repeat(7, minmax(0, 1fr)); }
+  .wgrid .wg-gut { font-size: 9.5px; padding-right: 3px; }
+  .wgrid .wg-day .wd { font-size: 11px; }
+  .wgrid .wg-ev { padding: 1px 3px; font-size: 10.5px; margin-left: 1px; border-radius: 4px; }
+  .wgrid .wg-ev small, .wgrid .wg-ev .wg-loc { display: none; }
+  .wgrid .wg-ev b { white-space: normal; overflow-wrap: anywhere; }
+  .wgrid .wg-allc { padding: 2px; --pad: 2px; }
+  .wgrid .wg-allc .chip { font-size: 10px; }
+  .wgrid .wg-day { flex-direction: column; gap: 0; padding: 4px 0; }
+  .wgrid .wg-day .wn { font-size: 17px; }
+  .wgrid .wg-all .wg-gut { font-size: 0; }
+}
+
+/* ---------- Erinnerung (pro Gerät) ---------- */
+form:has([name=ntype][value=note]:checked) .no-note { display: none !important; }
+.remind-field > label { display: flex; align-items: center; gap: 6px; }
+.remind-field > label svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.remind-field select { min-height: 44px; }

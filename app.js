@@ -245,6 +245,14 @@ function validTime(t) {
   return { from: t.from, to: TIME_RE.test(t.to) && t.to > t.from ? t.to : null };
 }
 const timeOf = e => (isRange(e) ? null : validTime(e.time));
+// Zeitraum mit Uhrzeit (Flug Fr 18:00 bis So 12:00, Party 20:00 bis 2:00): Beginn am ersten Tag, Ende am letzten
+const rtimeOf = e => (isRange(e) && e.rtime && TIME_RE.test(e.rtime.from) ? { from: e.rtime.from, to: TIME_RE.test(e.rtime.to) ? e.rtime.to : null } : null);
+const fmtDayShort = s => fmt(s, { weekday: 'short', day: '2-digit', month: '2-digit' });
+function fmtSpanFull(e) {
+  const rt = rtimeOf(e);
+  if (!rt) return isRange(e) ? `${fmtSpan(e)} · ${T('{n} Tage', { n: spanDays(e) })}` : fmtLong(e.date);
+  return `${fmtDayShort(e.date)}, ${rt.from} – ${fmtDayShort(e.end)}${rt.to ? `, ${rt.to}` : ''}`;
+}
 const fmtTime = t => (t ? (t.to ? `${t.from}–${t.to}` : t.from) : '');
 const minOf = s => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
 
@@ -328,6 +336,7 @@ function recurText(r) {
 }
 
 const ICON_FILTER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z"/></svg>';
+const ICON_BELL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>';
 const ICON_REPEAT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3.5 20 6.5l-3 3"/><path d="M4 12v-1.5a4 4 0 0 1 4-4h12M7 20.5l-3-3 3-3"/><path d="M20 12v1.5a4 4 0 0 1-4 4H4"/></svg>';
 
 const ICON = {
@@ -715,7 +724,8 @@ function barChip(e, ds, { rowStart = false, wide = false, col = 0 } = {}) {
   const s = ds === e.date, en = ds === e.end;
   const showText = wide || s || rowStart;
   // In der Woche steht „bis …“ nur am ersten Tag (oder dem ersten sichtbaren) und „letzter Tag“ am Ende
-  const text = wide ? `${n.title}${en ? T(' · letzter Tag') : s || rowStart ? T(' · bis {d}', { d: fmtShort(e.end).slice(0, 6) }) : ''}` : n.title;
+  const rt = rtimeOf(e);
+  const text = wide ? `${n.title}${s && rt ? ` · ${rt.from}` : ''}${en ? (rt?.to ? T(' · bis {t}', { t: rt.to }) : T(' · letzter Tag')) : s || rowStart ? T(' · bis {d}', { d: fmtShort(e.end).slice(0, 6) }) : ''}` : n.title;
   return `<span class="chip bar ${statusClass(e)}${rangeRunning(e) ? ' run' : ''}${s ? ' s' : ''}${en ? ' e' : ''}${!en && col === 6 ? ' re' : ''}${wide ? ' w' : ''}${s || rowStart ? ' lbl' : ''}" data-eid="${e.id}" style="--c:${colorOf(n.color)};--n:${Math.min(dayDiff(e.end, ds) + 1, 7 - col)}"><span class="chip-t">${showText ? esc(text) : '&nbsp;'}</span></span>`;
 }
 
@@ -826,10 +836,13 @@ function atToday() {
     : iso(startOfWeek(c)) === iso(startOfWeek(now));
 }
 
-// Kleines Heute-Symbol wie bei Google Kalender: erscheint nur, wenn man woanders ist
+// Woche am Handy: Zeitraster wie am Desktop (Standard) oder die Liste mit Tagebuch-Auszug
+const weekList = () => store.get('hk.weekList', false) === true;
+
+// „Heute“ wie bei Apple und Google: springt zum heutigen Tag und wählt ihn. Ist man schon dort, öffnet es den Tag.
 function todayBtn() {
-  const here = atToday();
-  return `<button class="today-btn" data-action="cal-today" ${here ? 'aria-hidden="true" tabindex="-1" data-here' : ''} aria-label="${T('Zu heute springen, {d}', { d: esc(fmtLong(todayIso())) })}" title="${T('Heute')}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3.5"/><path d="M8 3v4M16 3v4"/></svg><span>${new Date().getDate()}</span></button>`;
+  const here = atToday() && calSel() === todayIso();
+  return `<button class="btn soft sm today-jump" data-action="cal-today" aria-label="${T(here ? 'Heute öffnen, {d}' : 'Zu heute springen, {d}', { d: esc(fmtLong(todayIso())) })}" title="${T('Heute (T)')}">${T('Heute')}</button>`;
 }
 
 // Mini-Kalender zum Springen: Monat wählen, Tag antippen
@@ -903,8 +916,8 @@ function calendarHTML() {
         <div class="seg" role="group" aria-label="${T('Ansicht')}">
           <button data-action="cal-mode" data-mode="month" aria-pressed="${S.calMode === 'month'}">${T('Monat')}</button>
           <button data-action="cal-mode" data-mode="week" aria-pressed="${S.calMode === 'week'}">${T('Woche')}</button>
-          <button data-action="cal-open-today" aria-label="${T('Heute öffnen, {d}', { d: esc(fmtLong(todayIso())) })}">${T('Heute')}</button>
         </div>
+        ${S.calMode === 'week' && !WIDE.matches ? `<button class="icon-btn wk-style" data-action="week-style" aria-pressed="${weekList()}" aria-label="${T(weekList() ? 'Woche als Zeitraster zeigen' : 'Woche als Liste zeigen')}" title="${T(weekList() ? 'Zeitraster' : 'Liste')}">${weekList() ? ICON.cal : ICON.list || ICON.note}</button>` : ''}
         <div class="cal-nav">
           ${todayBtn()}
           <button class="icon-btn" data-action="cal-prev" aria-label="${T(S.calMode === 'month' ? 'Vorheriger Monat' : 'Vorherige Woche')}">${ICON.left}</button>
@@ -965,7 +978,7 @@ function calendarHTML() {
           </button>`;
         }).join('')}</div>
       </div>`;
-  } else if (WIDE.matches) {
+  } else if (WIDE.matches || !weekList()) {
     body = weekGridHTML(days, byDate, label);
   } else {
     const wl = rangeLanes(days);
@@ -1021,7 +1034,7 @@ function agendaHTML() {
   const rows = list.map(e => {
     const n = noteById(e.noteId);
     const t = timeOf(e);
-    const meta = [t ? fmtTime(t) : '', isRange(e) ? fmtSpan(e) : '', e.loc?.name || '', statusLabel(e)].filter(Boolean).join(' · ');
+    const meta = [t ? fmtTime(t) : '', isRange(e) ? (rtimeOf(e) ? fmtSpanFull(e) : fmtSpan(e)) : '', e.loc?.name || '', statusLabel(e)].filter(Boolean).join(' · ');
     return `<li class="ag-row ${statusClass(e)}" style="--c:${colorOf(n.color)}">
       ${checkBtn(e, `${esc(n.title)}: `)}
       <button class="ag-main" data-action="ag-edit" data-id="${e.id}" aria-label="${T(viewFirst(e) ? '{n} ansehen' : '{n} bearbeiten', { n: esc(n.title) + (t ? `, ${fmtTime(t)}` : '') })}">
@@ -2144,6 +2157,7 @@ function refreshAll() {
   renderView();
   renderDayTasks();
   renderNotePage();
+  if (typeof remindSoon === 'function') remindSoon();
 }
 
 const busyEntries = new Set();
@@ -2403,24 +2417,27 @@ function typeSeg(type, fresh = false) {
   return `${fresh ? `<p class="type-line"><button type="button" class="btn ghost sm" data-action="np-type-open">${T('Art ändern')}</button></p>` : ''}<fieldset class="field type-seg"><legend>${T('Art')}</legend><div class="seg sm">${TYPES.map(k => `<label><input type="radio" name="ntype" value="${k}" ${k === type ? 'checked' : ''}><span>${T(TYPE_NAME[k])}</span></label>`).join('')}</div></fieldset>`;
 }
 
-function noteForm(n, { pause = true, below = '', type = null } = {}) {
+function noteForm(n, { pause = true, below = '', type = null, when = '', remind = '' } = {}) {
   const sel = n?.color || nextColor();
   const ty = type || typeOf(n);
   // Termine: Wiederholung zugeklappt; sonst offen
   const recurOpen = n?.recur ? true : ty !== 'event';
   const thisYear = new Date().getFullYear();
+  // Termine: „Wiederholen“ direkt unter Datum und Uhrzeit (wie bei Apple und Google)
+  const recurBox = `<details class="recur-box no-special"${recurOpen ? ' open' : ''}><summary>${ICON_REPEAT}<span>${T('Wiederholen')}</span>${n?.recur ? `<small>${esc(recurText(n.recur))}</small>` : ''}</summary>${recurFields(n?.recur)}</details>`;
   // Neu: Datum und Uhrzeit direkt unter dem Namen, darunter Ort und Teilen (wie bei Google Kalender)
   const firstDate = n ? '' : `
     <button type="button" class="btn ghost sm only-note fd-add" data-action="np-fd-open">${ICON.plus}${T('Datum hinzufügen')}</button>
     <fieldset class="field opt first-date">
       <legend><span class="only-task">${T('Datum (optional)')}</span><span class="only-event only-special sr">${T('Datum')}</span><span class="only-note">${T('Erstes Datum (optional)')}</span></legend>
-      <div class="no-special">${kindSeg()}</div>
+      <div class="no-special no-event">${kindSeg()}</div>
+      <label class="check-row allday-row only-event"><input type="checkbox" name="allday"><span><b>${T('Ganztägig')}</b></span></label>
       <div class="row dates">
-        <label class="field"><span class="when-l"><span class="k-day">${T('Datum')}</span><span class="k-range">${T('Von')}</span></span><input type="date" name="date"></label>
+        <label class="field"><span class="when-l"><span class="no-event"><span class="k-day">${T('Datum')}</span><span class="k-range">${T('Von')}</span></span><span class="only-event">${T('Von')}</span></span><input type="date" name="date"></label>
         <label class="field r-end no-special"><span>${T('Bis')}</span><input type="date" name="end"></label>
       </div>
       <div class="row times k-day no-task no-special">
-        <label class="field"><span><span class="only-event">${T('Uhrzeit')}</span><span class="only-note">${T('Uhrzeit (optional)')}</span></span><input type="time" name="efrom"></label>
+        <label class="field"><span><span class="only-event">${T('Beginn')}</span><span class="only-note">${T('Uhrzeit (optional)')}</span></span><input type="time" name="efrom"></label>
         <label class="field"><span>${T('Ende (optional)')}</span><input type="time" name="eto"></label>
       </div>
       <div class="row st-row">
@@ -2433,8 +2450,11 @@ function noteForm(n, { pause = true, below = '', type = null } = {}) {
   return `
     <div class="field"><label for="np-name">${T('Name')}</label><input id="np-name" name="title" maxlength="60" required autocomplete="off" value="${esc(n?.title || '')}" placeholder="${esc(T(TYPE_PH[ty]))}"></div>
     <div class="field only-note nt-field"><label for="ntext-ta">${T('Text')}</label>${listBar('ntext-ta')}<textarea id="ntext-ta" class="lt-ta" data-live name="ntext" rows="5" maxlength="${DETAILS_MAX}" placeholder="${esc(T('Text oder Liste, z. B. was in den Koffer muss'))}">${esc(n?.text || '')}</textarea></div>
-    ${typeSeg(ty, !n)}
+    ${when}
+    ${n ? '' : typeSeg(ty, true)}
     ${firstDate}
+    ${ty === 'event' ? recurBox + remind : ''}
+    ${n ? typeSeg(ty, false) : ''}
     ${below}
     <div class="field only-event link-field"><label for="np-link">${T('Online-Meeting (optional)')}</label><div class="link-row"><input id="np-link" name="nlink" type="url" inputmode="url" autocomplete="off" maxlength="500" value="${esc(n?.link || '')}" placeholder="${esc(T('Link, z. B. von Teams oder BigBlueButton'))}"${n?.shared ? ' readonly' : ''}>${n?.link ? `<a class="btn soft sm" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${ICON.video}${T('Beitreten')}</a>` : ''}</div><small class="help">${T(n?.shared ? 'Den Link legt fest, wer den Termin geteilt hat.' : 'Wird beim Teilen mitgeschickt.')}</small></div>
     ${n ? '' : `<p class="help type-help">${TYPES.map(k => `<span class="only-${k}">${T(TYPE_HELP[k])}</span>`).join('')}</p>`}
@@ -2442,7 +2462,7 @@ function noteForm(n, { pause = true, below = '', type = null } = {}) {
     ${n?.recur && n.recur.freq !== 'yearly' && typeOf(n) !== 'special' ? `<p class="help only-special warn-help">${T('Achtung: Die Wiederholung „{r}“ wird ab heute zu „Jedes Jahr“.', { r: esc(recurText(n.recur)) })}</p>` : ''}
     <label class="field only-special"><span>${T('Geburtsjahr (optional)')}</span><input name="born" type="number" inputmode="numeric" min="1900" max="${thisYear}" value="${n?.born || ''}" placeholder="${T('z. B. 1949')}"><small class="help">${T('Dann steht im Kalender, wie alt jemand wird.')}</small></label>
     <fieldset class="field"><legend>${T('Farbe')}</legend>${swatches(sel)}</fieldset>
-    <details class="recur-box no-special"${recurOpen ? ' open' : ''}><summary>${ICON_REPEAT}<span>${T('Wiederholen')}</span>${n?.recur ? `<small>${esc(recurText(n.recur))}</small>` : ''}</summary>${recurFields(n?.recur)}</details>
+    ${ty === 'event' ? '' : recurBox + remind}
     ${pause ? `<label class="check-row pause-row no-special${n ? '' : ' k-range-only'}"><input type="checkbox" name="pause" ${n?.pause ? 'checked' : ''}${n ? ' data-touched="1"' : ''}><span><b>${T('Andere Aufgaben in dieser Zeit aussetzen')}</b><small>${T('Für Urlaub und Reisen: Während des Zeitraums erscheinen wiederkehrende Aufgaben nicht und gelten nicht als verpasst.')}</small></span></label>` : ''}`;
 }
 
@@ -2707,7 +2727,7 @@ document.addEventListener('lt-tick', async ev => {
 const viewFirst = e => !!e && (isEventE(e) || isSpecialE(e));
 function entryViewHTML(e) {
   const n = noteById(e.noteId), t = timeOf(e), r = repE(n, e) && ruleFor(n, e.date);
-  const when = isRange(e) ? `${fmtSpan(e)} · ${T('{n} Tage', { n: spanDays(e) })}` : fmtLong(e.date);
+  const when = fmtSpanFull(e);
   const tag = statusLabel(e);
   return `<div class="ev-view" style="--c:${colorOf(n.color)}">
     <div class="ev-head"><i class="sw" aria-hidden="true"></i><h2 class="m-title" id="ev-title">${esc(n.title)}</h2></div>
@@ -2719,6 +2739,10 @@ function entryViewHTML(e) {
     </dl>
     ${detailsPreview(e) ? `<section class="ev-details"><h3 class="ev-sub">${T('Details')}</h3>${detailsPreview(e)}</section>` : ''}
   </div>
+  ${n.shared && !n.shared.edit ? '' : `<div class="ev-tools">
+    ${typeOf(n) === 'event' ? `<button class="btn ghost sm" data-action="entry-dup" data-id="${esc(e.id)}">${ICON.copy || ICON.plus}${T('Duplizieren')}</button>` : ''}
+    <button class="btn ghost sm danger-t" data-action="entry-view-del" data-id="${esc(e.id)}">${ICON.trash}${T('Löschen')}</button>
+  </div>`}
   <div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button>${n.shared && !n.shared.edit ? '' : `<button class="btn primary" data-action="entry-view-edit" data-id="${esc(e.id)}">${T('Bearbeiten')}</button>`}</div>`;
 }
 function openEntry(id) {
@@ -2733,12 +2757,50 @@ function openEntryView(e) {
   if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
 }
 
-function openNotePage({ noteId = null, entryId = null, date = null, type = null, time = null, tpl = null } = {}) {
+// Entwurf: Was auf der Seite eingetragen, aber noch nicht gespeichert ist, überlebt Neuladen und Beenden der App
+const npDraftKey = () => `hk.npDraft.${S.profile?.id}`;
+let npDraftT = null;
+function npDraftSave() {
+  const f = npForm();
+  if (!NP || !f || !S.profile || NP.closing) return;
+  if (!npDirty()) { store.del(npDraftKey()); return; }
+  store.set(npDraftKey(), { at: Date.now(), noteId: NP.noteId, entryId: NP.entryId, entryDate: NP.entryDate, type: NP.type, date: NP.date, pairs: [...new FormData(f)].filter(([, v]) => typeof v === 'string') });
+}
+function npDraftDrop() { clearTimeout(npDraftT); if (S.profile) store.del(npDraftKey()); }
+['input', 'change'].forEach(t => document.addEventListener(t, ev => {
+  if (!NP || !ev.target.closest?.('#page-layer')) return;
+  clearTimeout(npDraftT);
+  npDraftT = setTimeout(npDraftSave, 400);
+}));
+window.addEventListener('pagehide', () => { if (NP) npDraftSave(); });
+function npDraftRestore() {
+  if (!S.profile || NP) return;
+  const d = store.get(npDraftKey(), null);
+  if (!d) return;
+  store.del(npDraftKey());
+  if (Date.now() - d.at > 7 * 864e5 || (d.noteId && !noteById(d.noteId))) return;
+  if (!modalLayer.hidden) closeModal();
+  openNotePage({ noteId: d.noteId, entryId: d.entryId, date: d.date, type: d.type });
+  if (!NP) return;
+  restoreForm(npForm(), d.pairs);
+  npDraftSave();
+  toast(T('Entwurf wiederhergestellt'));
+}
+
+// Duplizieren: neue Termin-Seite mit allem ausgefüllt, Name mit „(Kopie)“
+function dupEntry(e) {
+  const n = noteById(e.noteId);
+  let title = T('{n} (Kopie)', { n: n.title }).slice(0, 60);
+  for (let i = 2; dupName(title, null) && i < 50; i++) title = T('{n} (Kopie {k})', { n: n.title, k: i }).slice(0, 60);
+  openNotePage({ type: 'event', date: e.date, time: timeOf(e) || rtimeOf(e) || null, dup: { title, color: n.color, link: n.link || '', end: e.end || null, allday: !timeOf(e) && !rtimeOf(e), loc: e.loc || null, details: detailsOf(e) || '' } });
+}
+
+function openNotePage({ noteId = null, entryId = null, date = null, type = null, time = null, tpl = null, dup = null } = {}) {
   flushDetails();
   let e = entryId ? entryById(entryId, noteId) : null;
   if (!e && noteId && noteById(noteId)) e = npDefaultEntry(noteById(noteId));
   const ret = document.activeElement;
-  NP = { noteId: noteId || e?.noteId || null, entryId: e?.id || null, entryDate: e?.date || null, date, time, type: TYPES.includes(type) ? type : 'note', tpl: noteId ? null : tplById(tpl)?.id || null, ret, retSel: retSelector(ret) };
+  NP = { noteId: noteId || e?.noteId || null, entryId: e?.id || null, entryDate: e?.date || null, date, time, type: TYPES.includes(type) ? type : 'note', tpl: noteId ? null : tplById(tpl)?.id || null, ret, retSel: retSelector(ret), ...(dup ? { dup, pendingLoc: dup.loc } : {}) };
   renderNotePage({ fresh: true });
   pageLayer.hidden = false;
   bgLock();
@@ -2790,6 +2852,7 @@ async function closeNotePage({ ask = true, fromPop = false } = {}) {
     if (!drop) return;
   }
   flushDetails();
+  npDraftDrop();
   const { ret, retSel } = NP;
   NP = null;
   pageLayer.classList.remove('in');
@@ -2863,20 +2926,30 @@ function npDefaultEntry(n) {
   return over || next || real.sort((a, b) => b.date.localeCompare(a.date))[0] || null;
 }
 
-// „Dieser Termin“: Datum, Status, Uhrzeit, Ort, Details, Einladen, Löschen
-function npEntryHTML(e, n) {
+// Datum und Uhrzeit stehen oben unter dem Namen (wie bei Apple und Google)
+// Termin: Ganztägig, Von/Bis-Datum und Beginn/Ende. Ein Zeitraum kann Uhrzeiten haben, auch über Mitternacht.
+const evWhenOn = (e, n) => !!e && !e.virtual && typeOf(n) === 'event' && !isSpecialE(e) && !sharedEntryLocked(e.id) && !(n.shared && !n.shared.edit);
+function evWhenHTML(e) {
+  const tt = timeOf(e) || rtimeOf(e);
+  return `<fieldset class="field np-time ev-when">
+    <legend>${T('Datum und Uhrzeit')}</legend>
+    <label class="check-row allday-row"><input type="checkbox" name="eall"${tt ? '' : ' checked'}><span><b>${T('Ganztägig')}</b></span></label>
+    <div class="row dates">
+      <label class="field"><span>${T('Von')}</span><input type="date" name="edate" value="${e.date}"></label>
+      <label class="field"><span>${T('Bis')}</span><input type="date" name="eend" value="${e.end || e.date}"></label>
+    </div>
+    <div class="row times">
+      <label class="field"><span>${T('Beginn')}</span><input type="time" name="efrom" value="${tt?.from || ''}"></label>
+      <label class="field"><span>${T('Ende (optional)')}</span><input type="time" name="eto" value="${tt?.to || ''}"></label>
+    </div>
+  </fieldset>`;
+}
+function npWhenHTML(e, n) {
+  if (!e || !n) return '';
+  if (evWhenOn(e, n)) return evWhenHTML(e);
+  if (isSpecialE(e) || isRange(e)) return '';
   const t = timeOf(e);
-  const when = isRange(e) ? `${fmtSpan(e)}, ${T('{n} Tage', { n: spanDays(e) })}` : `${fmt(e.date, { weekday: 'long' })}, ${fmtShort(e.date)}`;
-  return `<section class="np-sec np-entry" aria-labelledby="np-e-h">
-    <h3 id="np-e-h" class="np-h">${T(isSpecialE(e) ? 'Dieser Tag' : typeOf(n) === 'task' ? 'Diese Aufgabe' : typeOf(n) === 'note' ? 'Dieses Datum' : 'Dieser Termin')}</h3>
-    <div class="np-card">
-      <div class="np-when ${statusClass(e)}">
-        ${checkBtn(e, `${esc(n.title)}: `)}
-        <span class="np-when-t"><b>${when}</b><span class="tag">${statusLabel(e)}</span></span>
-        ${isRange(e) ? `<button type="button" class="btn ghost sm" data-action="edit-range" data-id="${e.id}">${T('Ändern')}</button>` : ''}
-      </div>
-      ${isSpecialE(e) ? '' : isRange(e) ? `<p class="help">${T('Zeiträume über mehrere Tage haben keine Uhrzeit.')}</p>` : `
-      <fieldset class="field np-time">
+  return `<fieldset class="field np-time">
         <legend>${T(e.virtual && e.date < todayIso() ? (typeOf(n) === 'event' ? 'Uhrzeit' : 'Uhrzeit (optional)') : 'Datum und Uhrzeit')}</legend>
         ${e.virtual && e.date < todayIso() ? '' : `<label class="field e-date"><span class="sr">${T('Datum')}</span><input type="date" name="edate" form="np-form" value="${e.date}"></label>`}
         <div class="row times">
@@ -2884,12 +2957,30 @@ function npEntryHTML(e, n) {
           <label class="field"><span>${T('Ende (optional)')}</span><input type="time" name="eto" form="np-form" value="${t?.to || ''}"></label>
         </div>
         ${e.virtual ? `<p class="help">${T(e.date < todayIso() ? 'Die Uhrzeit gilt nur für diesen vergangenen Termin.' : 'Beim Speichern wählst du, ob das nur hier gilt oder für alle kommenden.')}</p>` : ''}
-      </fieldset>`}
+      </fieldset>`;
+}
+
+// Ein Termin mit nur einem Datum: „Termin löschen“ unten genügt (wie bei Apple ein Knopf, Rückfrage nur bei Serien)
+const soleEntry = (n, e) => !!n && !!e && !e.virtual && typeOf(n) === 'event' && !hasRule(n) && !n.shared && S.entries.filter(x => x.noteId === n.id).length === 1;
+
+// „Dieser Termin“: Status, Ort, Details, Einladen, Löschen
+function npEntryHTML(e, n) {
+  const t = timeOf(e);
+  const when = isRange(e) ? (rtimeOf(e) ? fmtSpanFull(e) : `${fmtSpan(e)}, ${T('{n} Tage', { n: spanDays(e) })}`) : `${fmt(e.date, { weekday: 'long' })}, ${fmtShort(e.date)}`;
+  return `<section class="np-sec np-entry" aria-labelledby="np-e-h">
+    <h3 id="np-e-h" class="np-h">${T(isSpecialE(e) ? 'Dieser Tag' : typeOf(n) === 'task' ? 'Diese Aufgabe' : typeOf(n) === 'note' ? 'Dieses Datum' : 'Dieser Termin')}</h3>
+    <div class="np-card">
+      <div class="np-when ${statusClass(e)}">
+        ${checkBtn(e, `${esc(n.title)}: `)}
+        <span class="np-when-t"><b>${when}</b><span class="tag">${statusLabel(e)}</span></span>
+        ${isRange(e) && !evWhenOn(e, n) ? `<button type="button" class="btn ghost sm" data-action="edit-range" data-id="${e.id}">${T('Ändern')}</button>` : ''}
+      </div>
+      ${isSpecialE(e) || evWhenOn(e, n) ? '' : isRange(e) ? `<p class="help">${T('Zeiträume über mehrere Tage haben keine Uhrzeit.')}</p>` : ''}
       ${typeOf(n) === 'note' && !detailsOf(e) && !sharedDetailsOf(e) ? '' : detailsEditor(e, n)}
       <p class="help np-auto">${T(isSpecialE(e) ? 'Ort und Details speichern sofort. Alles andere wird beim Schließen gespeichert.' : 'Haken, Ort und Details speichern sofort. Uhrzeit und alles andere werden beim Schließen gespeichert.')}</p>
-      <div class="np-row end">
+      ${soleEntry(n, e) ? '' : `<div class="np-row end">
         <button type="button" class="btn danger sm" data-action="delete-entry" data-id="${e.id}">${T(repE(n, e) && hasRule(n) ? (isSpecialE(e) ? 'Tag löschen …' : typeOf(n) === 'task' ? 'Aufgabe löschen …' : typeOf(n) === 'note' ? 'Datum löschen …' : 'Termin löschen …') : isSpecialE(e) ? (e.virtual ? 'Dieses Jahr überspringen' : 'Diesen Tag löschen') : typeOf(n) === 'task' ? (e.virtual ? 'Diese Aufgabe überspringen' : isRange(e) ? 'Ganzen Zeitraum löschen' : 'Nur diese Aufgabe löschen') : typeOf(n) === 'note' ? (e.virtual ? 'Dieses Datum überspringen' : isRange(e) ? 'Ganzen Zeitraum löschen' : 'Nur dieses Datum entfernen') : (e.virtual ? 'Diesen Termin überspringen' : isRange(e) ? 'Ganzen Zeitraum löschen' : 'Nur diesen Termin löschen'))}</button>
-      </div>
+      </div>`}
     </div>
   </section>`;
 }
@@ -2940,8 +3031,9 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
       <section class="np-sec" aria-labelledby="np-n-h">
         <h3 id="np-n-h" class="np-h${n ? '' : ' sr'}">${T(n ? TYPE_NAME[typeOf(n)] : `Neu: ${TYPE_NAME[NP.type]}`)}</h3>
         <form id="np-form" class="np-card np-form${slim ? ' slim' : ''}${(n ? n.tpl || n.text : NP.tpl) ? ' tpl-text' : ''}" data-submit="np-save" novalidate data-id="${n?.id || ''}"${n?.recur ? ' data-rep="1"' : ''}>
-          <fieldset class="np-fs"${ro ? ' disabled' : ''}>${noteForm(n, { pause: !n || n.pause || es.some(isRange), below: npMetaRow(n, e), type: n ? null : NP.type })}</fieldset>
+          <fieldset class="np-fs"${ro ? ' disabled' : ''}>${noteForm(n, { pause: !n || n.pause || es.some(isRange), below: npMetaRow(n, e), type: n ? null : NP.type, when: npWhenHTML(e, n), remind: ro || slim ? '' : remindField(n) })}</fieldset>
           ${ro ? `<p class="help">${T('Diesen Eintrag kann nur {n} ändern.', { n: esc(n.shared.owner || '') })}</p>` : ''}
+          ${ro && !slim ? remindField(n) : ''}
         </form>
       </section>
       ${e ? npEntryHTML(e, n) : ''}
@@ -2989,7 +3081,7 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
   }
   // Termin und Besonderer Tag brauchen ein Datum: heute, wenn keins vorgegeben ist. Ein Termin startet zur nächsten vollen Stunde.
   if (!n && !NP.date && (NP.type === 'event' || NP.type === 'special')) f.date.value = todayIso();
-  if (!n && NP.type === 'event') { const h = NP.time || nextHour(); f.efrom.value = h.from; f.eto.value = NP.time ? (NP.time.to || '') : h.to; f.querySelector('[name=status][value=planned]').checked = true; }
+  if (!n && NP.type === 'event') { const h = NP.time || nextHour(); f.efrom.value = h.from; f.eto.value = NP.time ? (NP.time.to || '') : h.to; f.querySelector('[name=status][value=planned]').checked = true; if (f.end && !f.end.value) f.end.value = f.date.value; f.date.dataset.prev = f.date.value; }
   if (!n && f.date.value && f.rstart) f.rstart.value = f.date.value;
   // Aus einer Vorlage: Name, Farbe, Zeitraum, Aussetzen und Text sind schon ausgefüllt
   const tp = !n && NP.tpl ? tplById(NP.tpl) : null;
@@ -3006,6 +3098,16 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
       if (!f.date.value) f.date.value = todayIso();
       if (f.end && !f.end.value) f.end.value = iso(addDays(parse(f.date.value), 1));
     }
+  }
+  // Duplikat: Name, Farbe, Link, Ende und Ganztägig übernehmen
+  if (!n && NP.dup && fresh) {
+    const d = NP.dup;
+    f.title.value = d.title;
+    const c = f.querySelector(`[name=color][value="${d.color}"]`);
+    if (c) c.checked = true;
+    if (f.nlink) f.nlink.value = d.link;
+    if (f.end && d.end) { f.end.value = d.end; const k = f.querySelector('[name=kind][value=range]'); if (k) k.checked = true; }
+    if (f.allday && d.allday) f.allday.checked = true;
   }
   // Bisher ohne Wiederholung: sie würde am Datum des Eintrags beginnen (nicht heute)
   if (n && !n.recur && f.rstart) {
@@ -3040,6 +3142,22 @@ function restoreForm(f, pairs, only = null) {
   f.querySelectorAll('[name=kind]:checked').forEach(r => r.dispatchEvent(new Event('change', { bubbles: true })));
 }
 
+// Datum und Uhrzeit eines Termins (Ganztägig, Von/Bis, Beginn/Ende) lesen und prüfen
+function readEvWhen(fd) {
+  const date = fd.get('edate') || '', end0 = fd.get('eend') || date, all = fd.get('eall') === 'on';
+  const from = all ? '' : fd.get('efrom') || '', to = all ? '' : fd.get('eto') || '';
+  if (!isDay(date)) return { error: T('Wähle zuerst ein Datum.'), sel: '[name=edate]' };
+  if (!isDay(end0) || end0 < date) return { error: T('Das Ende liegt vor dem Start.'), sel: '[name=eend]' };
+  if (to && !from) return { error: T('Gib zuerst an, ab wann der Termin ist.'), sel: '[name=efrom]' };
+  const range = end0 > date;
+  if (!range && from && to && to <= from) return { error: T('Das Ende liegt vor dem Beginn.'), sel: '[name=eto]' };
+  return {
+    date, end: range ? end0 : null,
+    time: !range && TIME_RE.test(from) ? validTime({ from, to }) : null,
+    rtime: range && TIME_RE.test(from) ? { from, to: TIME_RE.test(to) ? to : null } : null,
+  };
+}
+
 // Speichern lässt die Seite offen; „Zurück“ schließt sie
 async function saveNotePage(f) {
   if (NP?.saving) return;
@@ -3072,8 +3190,16 @@ async function saveNotePageNow(f) {
   // Mehrtägiger Zeitraum (z. B. Urlaub): wie ein ganztägiger Termin, nicht zum Abhaken
   if (!n && newType === 'task' && fd.get('date') && fd.get('kind') === 'range') newType = 'event';
   const firstDay = !n && fd.get('date') && fd.get('kind') !== 'range' && newType !== 'task' && newType !== 'special';
-  const hasTime = (!!e && !isRange(e) && !!f.elements.efrom) || !!(firstDay && f.elements.efrom);
+  // Termin mit Datum und Uhrzeit oben (Ganztägig, Von/Bis, Beginn/Ende): eigener Weg weiter unten
+  const evW = !!e && !!f.querySelector('.ev-when');
+  const allDay = newType === 'event' && fd.get('allday') === 'on';
+  const hasTime = !evW && ((!!e && !isRange(e) && !!f.elements.efrom) || !!(firstDay && f.elements.efrom && !allDay));
   const from = hasTime ? fd.get('efrom') || '' : '', to = hasTime ? fd.get('eto') || '' : '';
+  // Neuer Termin über mehrere Tage oder über Mitternacht: Beginn am ersten, Ende am letzten Tag
+  const newRt = !n && newType === 'event' && fd.get('date') && fd.get('kind') === 'range' && !allDay && TIME_RE.test(fd.get('efrom') || '') ? { from: fd.get('efrom'), to: TIME_RE.test(fd.get('eto') || '') ? fd.get('eto') : null } : null;
+  if (!n && newType === 'event' && !allDay && fd.get('eto') && !fd.get('efrom')) return fail('Gib zuerst an, ab wann der Termin ist.', '[name=efrom]');
+  let when = null;
+  if (evW) { when = readEvWhen(fd); if (when.error) return fail(when.error, when.sel); }
   if (hasTime) { const te = timeError(from, to); if (te) return fail(te, from ? '[name=eto]' : '[name=efrom]'); }
   if (!n) {
     if (NP.pendingLoc && !fd.get('date')) return fail('Der Ort gehört zu einem Termin: Trag unter „Erstes Datum“ ein Datum ein.', '[name=date]');
@@ -3105,8 +3231,11 @@ async function saveNotePageNow(f) {
       const sp = readSpan(fd);
       const st = newType === 'note' || (newType === 'task' && sp.date < todayIso()) ? fd.get('status') || 'planned' : sp.date < todayIso() ? 'done' : 'planned';
       first = await addEntry(n.id, sp.date, st, sp.end, firstDay ? validTime({ from, to }) : null);
+      if (first && newRt) { first.rtime = newRt; await DB.put('entries', first); }
     }
     if (first && pendingLoc) { first.loc = pendingLoc; first.locAt = Date.now(); await DB.put('entries', first); }
+    const rm = $('.remind-sel', pageLayer)?.value;
+    if (rm && newType !== 'note') setRemind(n.id, Number(rm));
     // Wie bei Apple und Google: nach dem Anlegen zurück, wo man herkam. „Öffnen“ in der Meldung führt zum neuen Eintrag.
     const open = { noteId: n.id, entryId: first?.id || null };
     await closeNotePage({ ask: false });
@@ -3122,14 +3251,20 @@ async function saveNotePageNow(f) {
   const noteChanged = !noteRO && noteKeys.some(k => was(k) !== now(k));
   const timeChanged = hasTime && (was('efrom') !== from || was('eto') !== to);
   const newDate = fd.get('edate') || '';
-  const dateChanged = !!e && !e.virtual && isDay(newDate) && was('edate') !== newDate;
+  const dateChanged = !evW && !!e && !e.virtual && isDay(newDate) && was('edate') !== newDate;
+  const whenChanged = evW && ['edate', 'eend', 'efrom', 'eto', 'eall'].some(k => was(k) !== now(k));
+  if (whenChanged) {
+    const cur = S.entries.find(x => x.id === e.id);
+    const clash = cur && clashOf(cur.noteId, when.date, when.end, when.time, cur);
+    if (clash) return fail(clashText(clash, cur.noteId, when.date, when.end, when.time), '[name=edate]');
+  }
   if (dateChanged && S.entries.some(x => x.noteId === e.noteId && x.id !== e.id && x.date === newDate)) return fail('An diesem Tag ist dieser Eintrag schon eingetragen.', '[name=edate]');
   // Kommendes Vorkommen einer Wiederholung: Datum oder Uhrzeit nur hier oder für alle kommenden
   const vFut = !!e && e.virtual && e.date >= todayIso();
   const vDate = vFut && isDay(newDate) && newDate !== e.date;
   const vTime = vFut && timeChanged;
   if (vDate && S.entries.some(x => x.noteId === e.noteId && x.date === newDate)) return fail('An diesem Tag ist dieser Eintrag schon eingetragen.', '[name=edate]');
-  if (!noteChanged && !timeChanged && !dateChanged && !vDate) { NP.ok = true; NP.same = true; if (!NP.closing) toast(T('Nichts geändert')); return; }
+  if (!noteChanged && !timeChanged && !dateChanged && !vDate && !whenChanged) { NP.ok = true; NP.same = true; if (!NP.closing) toast(T('Nichts geändert')); return; }
   let scope = null;
   if (vDate || vTime) {
     if (noteRO) return fail('Diesen Eintrag kann nur {n} ändern.'.replace('{n}', n.shared?.owner || ''));
@@ -3158,6 +3293,25 @@ async function saveNotePageNow(f) {
       return fail(noteChanged ? 'Die Änderungen sind gespeichert, die Uhrzeit aber nicht. Prüf sie bitte und tipp noch einmal auf Speichern.' : 'Die Uhrzeit konnte nicht gespeichert werden. Prüf sie bitte und versuch es noch einmal.', '[name=efrom]');
     }
   }
+  if (whenChanged) {
+    const cur = S.entries.find(x => x.id === e.id);
+    if (cur) {
+      const nn = noteById(cur.noteId);
+      if (cur.date !== when.date && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
+        nn.recur.skips = [...(nn.recur.skips || []), cur.date];
+        await DB.put('notes', nn);
+      }
+      const moved = cur.date !== when.date;
+      cur.date = when.date;
+      if (when.end) cur.end = when.end; else delete cur.end;
+      if (when.time) { cur.time = when.time; cur.timeAt = Date.now(); } else if (cur.time) { delete cur.time; cur.timeAt = Date.now(); }
+      if (when.rtime) cur.rtime = when.rtime; else delete cur.rtime;
+      if ((cur.end || cur.date) >= todayIso()) cur.status = 'planned';
+      await DB.put('entries', cur);
+      NP.entryDate = cur.date;
+      if (moved) msg = T('Auf {d} verschoben', { d: fmtShort(cur.date) });
+    }
+  }
   if (dateChanged) {
     // Verschieben: Was in die Zukunft rückt, ist wieder geplant
     const cur = S.entries.find(x => x.id === e.id);
@@ -3180,6 +3334,122 @@ async function saveNotePageNow(f) {
   if (NP) NP.ok = true;
   toast(T(msg));
 }
+
+/* ---------- Erinnerungen ---------- */
+// Pro Profil und Gerät (wie ein Wecker): Freunde und Gruppen sehen sie nicht, der Server auch nicht.
+// Die App zeigt sie, solange sie offen ist oder im Hintergrund läuft. Verpasste kommen beim nächsten Öffnen nach.
+const REMIND_OPTS = [[0, 'Zur Startzeit'], [5, '5 Minuten vorher'], [15, '15 Minuten vorher'], [30, '30 Minuten vorher'], [60, '1 Stunde vorher'], [120, '2 Stunden vorher'], [1440, '1 Tag vorher'], [2880, '2 Tage vorher'], [10080, '1 Woche vorher']];
+const remindKey = () => `hk.remind.${S.profile?.id}`;
+const remindMap = () => (S.profile ? store.get(remindKey(), {}) || {} : {});
+const remindOf = n => (n && Number.isInteger(remindMap()[n.id]) ? remindMap()[n.id] : null);
+const notifyOk = () => 'Notification' in window && Notification.permission === 'granted';
+function remindHelp() {
+  if (isIOS() && !isStandalone()) return T('Auf dem iPhone kommen Erinnerungen nur, wenn die App zum Home-Bildschirm hinzugefügt ist (Teilen → „Zum Home-Bildschirm“).');
+  if (!('Notification' in window)) return T('Dieser Browser kann keine Mitteilungen zeigen. Die Erinnerung erscheint dann in der App.');
+  if (Notification.permission === 'denied') return T('Mitteilungen sind für diese App ausgeschaltet. Die Erinnerung erscheint dann nur in der App. Erlauben kannst du sie in den Einstellungen des Browsers.');
+  return T('Gilt für dich auf diesem Gerät. Ganztägige Termine erinnern um 9:00.');
+}
+function remindField(n) {
+  const cur = remindOf(n);
+  return `<div class="field remind-field no-note"><label for="np-remind">${ICON_BELL}${T('Erinnerung')}</label>
+    <select id="np-remind" class="remind-sel"${n ? ` data-id="${n.id}"` : ''}>
+      <option value=""${cur === null ? ' selected' : ''}>${T('Keine')}</option>
+      ${REMIND_OPTS.map(([m, t]) => `<option value="${m}"${cur === m ? ' selected' : ''}>${T(t)}</option>`).join('')}
+    </select>
+    <small class="help remind-help">${esc(remindHelp())}</small></div>`;
+}
+async function setRemind(noteId, min) {
+  const m = remindMap();
+  if (Number.isInteger(min)) m[noteId] = min; else delete m[noteId];
+  store.set(remindKey(), m);
+  if (Number.isInteger(min) && 'Notification' in window && Notification.permission === 'default') {
+    try { await Notification.requestPermission(); } catch { /* ältere Browser */ }
+  }
+  const h = $('.remind-help', pageLayer);
+  if (h) h.textContent = remindHelp();
+  remindSoon();
+}
+document.addEventListener('change', ev => {
+  const s = ev.target.closest?.('.remind-sel[data-id]');
+  if (s) setRemind(s.dataset.id, s.value === '' ? null : Number(s.value));
+});
+
+// Wann erinnert wird: Uhrzeit minus Vorlauf; ohne Uhrzeit um 9:00 am Tag (oder so viele Tage vorher)
+function remindAt(x, min) {
+  const t = timeOf(x) || rtimeOf(x);
+  const d = parse(x.date);
+  if (t) {
+    const st = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(t.from.slice(0, 2)), Number(t.from.slice(3))).getTime();
+    return { at: st - min * 60000, until: st + 30 * 60000, t };
+  }
+  return { at: new Date(d.getFullYear(), d.getMonth(), d.getDate() - Math.floor(min / 1440), 9, 0).getTime(), until: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59).getTime(), t: null };
+}
+// Was in den nächsten Tagen ansteht und eine Erinnerung hat
+function remindList(now = Date.now()) {
+  const m = remindMap(), out = [];
+  if (!Object.keys(m).length) return out;
+  const today = parse(todayIso());
+  for (let i = -1; i <= 8; i++) {
+    const ds = iso(addDays(today, i));
+    for (const x of entriesForDay(ds)) {
+      if (x.date !== ds || !Number.isInteger(m[x.noteId]) || x.status === 'done') continue;
+      const n = noteById(x.noteId);
+      if (!n || typeOf(n) === 'note') continue;
+      const r = remindAt(x, m[x.noteId]);
+      if (r.until < now) continue;
+      out.push({ ...r, x, n, key: `${x.noteId}|${ds}|${r.t?.from || ''}|${m[x.noteId]}` });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+const remindDoneKey = () => `hk.remindDone.${S.profile?.id}`;
+let remindT = null;
+function remindSoon() {
+  clearTimeout(remindT);
+  if (!S.profile || S.screen !== 'app') return;
+  const now = Date.now();
+  const done = store.get(remindDoneKey(), {}) || {};
+  const list = remindList(now);
+  for (const r of list) if (r.at <= now && !done[r.key]) { done[r.key] = now; remindFire(r); }
+  // Gemerktes nach 10 Tagen vergessen
+  for (const k of Object.keys(done)) if (now - done[k] > 10 * 86400000) delete done[k];
+  store.set(remindDoneKey(), done);
+  const next = list.find(r => r.at > now);
+  // Höchstens eine Stunde warten (Mitternacht, neue Termine von anderen Geräten)
+  remindT = setTimeout(remindSoon, Math.min(next ? next.at - now + 500 : 3600000, 3600000));
+}
+function remindWhen(r) {
+  const ds = r.x.date, today = todayIso();
+  const day = ds === today ? T('Heute') : ds === iso(addDays(new Date(), 1)) ? T('Morgen') : fmtDayShort(ds);
+  return r.t ? `${day}, ${fmtTime(r.t)}` : `${day}, ${T('ganztägig')}`;
+}
+async function remindFire(r) {
+  const title = r.n.title, body = remindWhen(r);
+  const data = { pid: S.profile.id, noteId: r.n.id, eid: r.x.id, date: r.x.date };
+  if (notifyOk()) {
+    try {
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      const opt = { body, tag: r.key, data, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' };
+      if (reg) await reg.showNotification(title, opt); else new Notification(title, opt);
+    } catch { /* dann nur in der App */ }
+  }
+  if (!document.hidden) toastAct(`${title} · ${body}`, 'Öffnen', () => openNotePage({ noteId: r.n.id, entryId: r.x.id }));
+}
+// Tipp auf die Mitteilung: Eintrag öffnen (die App war offen oder wird mit ?open= gestartet)
+function remindOpen(d) {
+  if (!d || !S.profile || d.pid !== S.profile.id || S.screen !== 'app' || !noteById(d.noteId)) return;
+  if (NP) closeNotePage({ ask: true }).then(() => openNotePage({ noteId: d.noteId, entryId: d.eid }));
+  else openNotePage({ noteId: d.noteId, entryId: d.eid });
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', ev => { if (ev.data?.type === 'hk-open') remindOpen(ev.data); });
+function remindFromUrl() {
+  const q = new URLSearchParams(location.search);
+  if (!q.get('open')) return;
+  const d = { pid: q.get('p'), noteId: q.get('open'), eid: q.get('e') };
+  history.replaceState(history.state, '', location.pathname);
+  remindOpen(d);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) remindSoon(); });
 
 /* ---------- Profile ---------- */
 
@@ -3255,6 +3525,9 @@ async function enterProfile(p) {
   if (typeof cloudSoon === 'function') cloudSoon(800);
   // Einmal pro App-Start: was heute noch ansteht (nach PIN erst nach dem Entsperren)
   if (!todayPopDone.has(p.id)) { todayPopDone.add(p.id); setTimeout(() => todayPopup(), 350); }
+  setTimeout(npDraftRestore, 300);
+  remindSoon();
+  setTimeout(remindFromUrl, 400);
 }
 
 /* ---------- Beim Start: was heute noch ansteht ---------- */
@@ -3770,8 +4043,9 @@ function icsBuild(from, to) {
     const n = noteById(e.noteId), t = timeOf(e);
     count++;
     L.push('BEGIN:VEVENT', `UID:${uid.replace(/[^\w-]/g, '-')}@haushalt-kalender`, `DTSTAMP:${stamp}`);
-    const timed = t && !isRange(e);
-    if (timed) L.push(`DTSTART;TZID=${tz}:${icsDay(e.date)}T${hm(t.from)}`, `DTEND;TZID=${tz}:${icsDay(e.date)}T${hm(endOf(t))}`);
+    const timed = t && !isRange(e), rt = rtimeOf(e);
+    if (rt && !rule) L.push(`DTSTART;TZID=${tz}:${icsDay(e.date)}T${hm(rt.from)}`, `DTEND;TZID=${tz}:${icsDay(e.end)}T${hm(rt.to || '23:59')}`);
+    else if (timed) L.push(`DTSTART;TZID=${tz}:${icsDay(e.date)}T${hm(t.from)}`, `DTEND;TZID=${tz}:${icsDay(e.date)}T${hm(endOf(t))}`);
     else L.push(`DTSTART;VALUE=DATE:${icsDay(e.date)}`, `DTEND;VALUE=DATE:${icsDay(iso(addDays(parse(isRange(e) ? e.end : e.date), 1)))}`);
     if (rule) {
       L.push(rule);
@@ -5844,12 +6118,19 @@ document.addEventListener('pointerup', () => {
 });
 document.addEventListener('pointercancel', dndEnd);
 
+let gridNewT = null;
+function gridNew(ds, y) {
+  S.calSel = ds;
+  plusMenu(ds);
+  const m = Math.max(0, Math.min(1380, Math.floor(y / WG_PX * 2) * 30));
+  modalLayer.querySelectorAll('.plus-item').forEach(b => { b.dataset.from = fromMin(m); b.dataset.to = fromMin(Math.min(1439, m + 60)); });
+}
 // Doppelklick auf einen Tag (im Raster: auf eine Uhrzeit) legt etwas Neues an
 document.addEventListener('dblclick', e => {
   if (S.screen !== 'app' || S.view !== 'calendar' || !WIDE.matches || !modalLayer.hidden || !pageLayer.hidden) return;
   if (e.target.closest('[data-eid], .wg-ev')) return;
   const day = e.target.closest('#cal-body [data-date]');
-  if (!day) return;
+  if (!day || day.classList.contains('wg-col')) return; // im Raster reicht ein Klick (siehe cal-sel)
   getSelection?.()?.removeAllRanges?.();
   S.calSel = day.dataset.date;
   plusMenu(day.dataset.date);
@@ -5860,7 +6141,7 @@ document.addEventListener('dblclick', e => {
   }
 });
 
-// Kurztasten am Desktop: T heute, W Woche, M Monat, C neu, ⌘Z / Strg+Z rückgängig
+// Kurztasten am Desktop: T heute, J/K oder Pfeile vor und zurück, W Woche, M Monat, C neu, ⌘Z / Strg+Z rückgängig
 document.addEventListener('keydown', e => {
   if (S.screen !== 'app' || e.altKey || e.defaultPrevented) return;
   const typing = e.target.closest?.('input, textarea, select, [contenteditable]');
@@ -5873,7 +6154,12 @@ document.addEventListener('keydown', e => {
   if (!modalLayer.hidden || !pageLayer.hidden || S.pick || S.calFilterOpen || (sheetOpen && !sideSheet())) return;
   const k = e.key.toLowerCase();
   if (S.view === 'calendar') {
-    if (k === 't') { S.calSel = todayIso(); actions['cal-today'](); }
+    if (k === 't') { S.cursor = new Date(); S.calSel = todayIso(); S.pick = null; renderView(); animateCal(0); }
+    else if (k === 'j' || k === 'arrowright' || k === 'k' || k === 'arrowleft') {
+      // Pfeiltasten nur, wenn kein Tag im Raster den Fokus hat (dort bewegen sie die Auswahl)
+      if (k.startsWith('arrow') && e.target.closest?.('#cal-body')) return;
+      actions[k === 'j' || k === 'arrowright' ? 'cal-next' : 'cal-prev']();
+    }
     else if (k === 'w' || k === 'm') { const mode = k === 'w' ? 'week' : 'month'; if (S.calMode !== mode) actions['cal-mode']({ dataset: { mode } }); }
     else if (k === 'c' || k === 'n') actions['fab-add']();
     else return;
@@ -6759,7 +7045,11 @@ const actions = {
   'cal-next': () => { shiftCal(1); animateCal(1); },
   // Direkt in die Tagesansicht von heute; der Kalender dahinter springt mit
   'cal-open-today': () => { S.cursor = new Date(); S.pick = null; renderView(); openDay(todayIso()); },
-  'cal-today': () => { S.cursor = new Date(); S.pick = null; renderView(); animateCal(0); },
+  'week-style': () => { store.set('hk.weekList', !weekList()); renderView(); $('.wk-style')?.focus({ preventScroll: true }); },
+  'cal-today': () => {
+    if (atToday() && calSel() === todayIso()) { openDay(todayIso()); return; }
+    S.cursor = new Date(); S.calSel = todayIso(); S.calPicked = true; S.pick = null; renderView(); animateCal(0);
+  },
   'cal-pick': () => {
     if (S.pick) { closePicker(true); return; }
     S.pick = { y: S.cursor.getFullYear(), m: S.cursor.getMonth() };
@@ -6786,6 +7076,13 @@ const actions = {
     const hit = ev?.target.closest?.('[data-eid]');
     // Am Desktop gehört der zweite Klick eines Doppelklicks zum Anlegen (siehe dblclick), nicht zum Öffnen des Tages
     if (!hit && ev?.detail > 1 && WIDE.matches) return;
+    // Desktop-Raster: ein Klick auf eine freie Zeit legt dort einen Termin an (wie bei Google). Kurz warten, falls es ein Doppelklick wird.
+    if (!hit && WIDE.matches && el.classList.contains('wg-col') && ev?.clientY != null) {
+      const y = ev.clientY - el.getBoundingClientRect().top;
+      clearTimeout(gridNewT);
+      gridNewT = setTimeout(() => { if (modalLayer.hidden && pageLayer.hidden) gridNew(ds, y); }, 260);
+      return;
+    }
     if (hit && (S.calMode === 'week' || sideSheet() || (ds === calSel() && S.calPicked))) { openEntry(hit.dataset.eid); return; }
     // Erster Tipp wählt den Tag (auch heute), ein zweiter Tipp auf denselben Tag öffnet ihn
     if (ds === calSel() && S.calPicked) { openDay(ds); return; }
@@ -6966,6 +7263,14 @@ const actions = {
   'np-done': () => closeNotePage(),
   'skip-nav': () => $('.tabbar .tab[aria-current=page]')?.focus(),
   'entry-view-edit': el => { const id = el.dataset.id; closeModal(); openNotePage({ entryId: id }); },
+  // Löschen aus der Ansicht: einzelner Termin wie „Termin löschen“, Serien und mehrere Daten mit Rückfrage
+  'entry-view-del': el => {
+    const e = entryById(el.dataset.id), n = e && noteById(e.noteId);
+    if (!n) return;
+    closeModal();
+    if (e.virtual || hasRule(n) || S.entries.filter(x => x.noteId === n.id).length > 1) deleteEntry(e.id); else deleteNote(n.id);
+  },
+  'entry-dup': el => { const e = entryById(el.dataset.id); if (!e) return; closeModal(); dupEntry(e); },
   'entry-time-clear': el => setEntryTime(el.dataset.id, null),
   // Tag: vorhandene Notiz mit einem Tipp eintragen (heute/früher erledigt, in der Zukunft geplant), ohne Uhrzeit
   'day-quick': el => onceAdding(async () => {
@@ -7138,7 +7443,8 @@ document.addEventListener('change', e => {
   t.dataset.prev = t.value;
   // Fehler sofort unter den Feldern zeigen, nicht erst beim Speichern
   const fv = box?.querySelector(`#add-from, [name=${from ? t.name : fromName}]`)?.value || '', tv = box?.querySelector(`#add-to, [name=${from ? toName : t.name}]`)?.value || '';
-  if (box) showTimeErr(box, fv && tv ? timeError(fv, tv) : '');
+  // Termin mit Von/Bis-Datum: ein Ende vor dem Beginn rückt auf den nächsten Tag (siehe evWhenSync), kein Fehler
+  if (box && !evWhenBox(t)) showTimeErr(box, fv && tv ? timeError(fv, tv) : '');
   if (t.id === 'add-from' || t.id === 'add-to') {
     S.addTime = { from: $('#add-from')?.value || '', to: $('#add-to')?.value || '' };
     // Was heute erst noch kommt, ist geplant
@@ -7153,6 +7459,37 @@ document.addEventListener('change', e => {
 
 // Notiz-Seite: eine Fehlermeldung verschwindet, sobald du weitertippst; das erste Datum einer neuen Notiz
 // ist in der Zukunft geplant, sonst erledigt; „Datum hinzufügen“ rollt beim Aufklappen ins Bild
+// Termin: Datum und Uhrzeit wie bei Apple und Google. Das Ende rückt mit dem Beginn mit; endet die Uhrzeit vor dem Beginn,
+// geht der Termin bis zum nächsten Tag (über Mitternacht). Neue Termine bekommen daraus „Einzelner Tag“ oder „Zeitraum“.
+function evWhenBox(t) {
+  const f = t?.form || t?.closest?.('form');
+  if (!f || f.id !== 'np-form') return null;
+  if (t.closest('.ev-when')) return { f, d: 'edate', e: 'eend', a: 'eall' };
+  if (!f.dataset.id && f.querySelector('[name=ntype][value=event]:checked') && t.closest('.first-date')) return { f, d: 'date', e: 'end', a: 'allday' };
+  return null;
+}
+const addDayIso = (ds, k) => iso(addDays(parse(ds), k));
+document.addEventListener('change', ev => {
+  const t = ev.target, w = evWhenBox(t);
+  if (!w) return;
+  const { f } = w, d = f.elements[w.d], e = f.elements[w.e], from = f.elements.efrom, to = f.elements.eto;
+  if (!d || !e) return;
+  if (t === d && isDay(d.value)) {
+    const prev = d.dataset.prev || d.defaultValue;
+    if (isDay(prev) && isDay(e.value)) e.value = addDayIso(d.value, Math.max(0, dayDiff(e.value, prev)));
+    d.dataset.prev = d.value;
+  }
+  if (!isDay(e.value) || (isDay(d.value) && e.value < d.value)) e.value = d.value;
+  if (t.name === w.a && !t.checked && from && !from.value) { const h = nextHour(); from.value = h.from; if (to && !to.value) to.value = h.to; }
+  if ((t === from || t === to) && from?.value && to?.value && isDay(d.value)) {
+    if (e.value === d.value && to.value <= from.value) { e.value = addDayIso(d.value, 1); e.dataset.auto = '1'; }
+    else if (e.dataset.auto && e.value === addDayIso(d.value, 1) && to.value > from.value) { e.value = d.value; delete e.dataset.auto; }
+  }
+  if (t === e) delete e.dataset.auto;
+  const k = f.querySelector(`[name=kind][value="${e.value > d.value ? 'range' : 'day'}"]`);
+  if (w.d === 'date' && k && !k.checked) { k.checked = true; k.dispatchEvent(new Event('change', { bubbles: true })); }
+});
+
 // Art gewechselt: passender Beispielname; ein Termin bekommt die nächste volle Stunde, die Wiederholung klappt passend auf oder zu
 document.addEventListener('change', e => {
   const t = e.target;
@@ -7163,6 +7500,7 @@ document.addEventListener('change', e => {
   if (rb && !f.querySelector('.recur [name=freq]')?.value) rb.open = t.value !== 'event';
   if (!f.dataset.id && t.value === 'event' && f.efrom && !f.efrom.value) { const h = nextHour(); f.efrom.value = h.from; f.eto.value = h.to; }
   if (!f.dataset.id && (t.value === 'event' || t.value === 'special') && f.date && !f.date.value) f.date.value = NP?.date || todayIso();
+  if (!f.dataset.id && t.value === 'event' && f.end && f.date?.value && (!f.end.value || f.end.value < f.date.value)) { f.end.value = f.date.value; f.date.dataset.prev = f.date.value; }
 });
 document.addEventListener('input', e => {
   if (e.target.form?.id === 'np-form') { const er = $('.np-err', pageLayer); if (er) er.textContent = ''; }
