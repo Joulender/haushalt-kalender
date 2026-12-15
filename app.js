@@ -835,10 +835,13 @@ function atToday() {
     : iso(startOfWeek(c)) === iso(startOfWeek(now));
 }
 
-// Kleines Heute-Symbol wie bei Google Kalender: erscheint nur, wenn man woanders ist
+// Woche am Handy: Zeitraster wie am Desktop (Standard) oder die Liste mit Tagebuch-Auszug
+const weekList = () => store.get('hk.weekList', false) === true;
+
+// „Heute“ wie bei Apple und Google: springt zum heutigen Tag und wählt ihn. Ist man schon dort, öffnet es den Tag.
 function todayBtn() {
-  const here = atToday();
-  return `<button class="today-btn" data-action="cal-today" ${here ? 'aria-hidden="true" tabindex="-1" data-here' : ''} aria-label="${T('Zu heute springen, {d}', { d: esc(fmtLong(todayIso())) })}" title="${T('Heute')}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3.5"/><path d="M8 3v4M16 3v4"/></svg><span>${new Date().getDate()}</span></button>`;
+  const here = atToday() && calSel() === todayIso();
+  return `<button class="btn soft sm today-jump" data-action="cal-today" aria-label="${T(here ? 'Heute öffnen, {d}' : 'Zu heute springen, {d}', { d: esc(fmtLong(todayIso())) })}" title="${T('Heute (T)')}">${T('Heute')}</button>`;
 }
 
 // Mini-Kalender zum Springen: Monat wählen, Tag antippen
@@ -912,8 +915,8 @@ function calendarHTML() {
         <div class="seg" role="group" aria-label="${T('Ansicht')}">
           <button data-action="cal-mode" data-mode="month" aria-pressed="${S.calMode === 'month'}">${T('Monat')}</button>
           <button data-action="cal-mode" data-mode="week" aria-pressed="${S.calMode === 'week'}">${T('Woche')}</button>
-          <button data-action="cal-open-today" aria-label="${T('Heute öffnen, {d}', { d: esc(fmtLong(todayIso())) })}">${T('Heute')}</button>
         </div>
+        ${S.calMode === 'week' && !WIDE.matches ? `<button class="icon-btn wk-style" data-action="week-style" aria-pressed="${weekList()}" aria-label="${T(weekList() ? 'Woche als Zeitraster zeigen' : 'Woche als Liste zeigen')}" title="${T(weekList() ? 'Zeitraster' : 'Liste')}">${weekList() ? ICON.cal : ICON.list || ICON.note}</button>` : ''}
         <div class="cal-nav">
           ${todayBtn()}
           <button class="icon-btn" data-action="cal-prev" aria-label="${T(S.calMode === 'month' ? 'Vorheriger Monat' : 'Vorherige Woche')}">${ICON.left}</button>
@@ -974,7 +977,7 @@ function calendarHTML() {
           </button>`;
         }).join('')}</div>
       </div>`;
-  } else if (WIDE.matches) {
+  } else if (WIDE.matches || !weekList()) {
     body = weekGridHTML(days, byDate, label);
   } else {
     const wl = rangeLanes(days);
@@ -5992,12 +5995,19 @@ document.addEventListener('pointerup', () => {
 });
 document.addEventListener('pointercancel', dndEnd);
 
+let gridNewT = null;
+function gridNew(ds, y) {
+  S.calSel = ds;
+  plusMenu(ds);
+  const m = Math.max(0, Math.min(1380, Math.floor(y / WG_PX * 2) * 30));
+  modalLayer.querySelectorAll('.plus-item').forEach(b => { b.dataset.from = fromMin(m); b.dataset.to = fromMin(Math.min(1439, m + 60)); });
+}
 // Doppelklick auf einen Tag (im Raster: auf eine Uhrzeit) legt etwas Neues an
 document.addEventListener('dblclick', e => {
   if (S.screen !== 'app' || S.view !== 'calendar' || !WIDE.matches || !modalLayer.hidden || !pageLayer.hidden) return;
   if (e.target.closest('[data-eid], .wg-ev')) return;
   const day = e.target.closest('#cal-body [data-date]');
-  if (!day) return;
+  if (!day || day.classList.contains('wg-col')) return; // im Raster reicht ein Klick (siehe cal-sel)
   getSelection?.()?.removeAllRanges?.();
   S.calSel = day.dataset.date;
   plusMenu(day.dataset.date);
@@ -6008,7 +6018,7 @@ document.addEventListener('dblclick', e => {
   }
 });
 
-// Kurztasten am Desktop: T heute, W Woche, M Monat, C neu, ⌘Z / Strg+Z rückgängig
+// Kurztasten am Desktop: T heute, J/K oder Pfeile vor und zurück, W Woche, M Monat, C neu, ⌘Z / Strg+Z rückgängig
 document.addEventListener('keydown', e => {
   if (S.screen !== 'app' || e.altKey || e.defaultPrevented) return;
   const typing = e.target.closest?.('input, textarea, select, [contenteditable]');
@@ -6021,7 +6031,12 @@ document.addEventListener('keydown', e => {
   if (!modalLayer.hidden || !pageLayer.hidden || S.pick || S.calFilterOpen || (sheetOpen && !sideSheet())) return;
   const k = e.key.toLowerCase();
   if (S.view === 'calendar') {
-    if (k === 't') { S.calSel = todayIso(); actions['cal-today'](); }
+    if (k === 't') { S.cursor = new Date(); S.calSel = todayIso(); S.pick = null; renderView(); animateCal(0); }
+    else if (k === 'j' || k === 'arrowright' || k === 'k' || k === 'arrowleft') {
+      // Pfeiltasten nur, wenn kein Tag im Raster den Fokus hat (dort bewegen sie die Auswahl)
+      if (k.startsWith('arrow') && e.target.closest?.('#cal-body')) return;
+      actions[k === 'j' || k === 'arrowright' ? 'cal-next' : 'cal-prev']();
+    }
     else if (k === 'w' || k === 'm') { const mode = k === 'w' ? 'week' : 'month'; if (S.calMode !== mode) actions['cal-mode']({ dataset: { mode } }); }
     else if (k === 'c' || k === 'n') actions['fab-add']();
     else return;
@@ -6907,7 +6922,11 @@ const actions = {
   'cal-next': () => { shiftCal(1); animateCal(1); },
   // Direkt in die Tagesansicht von heute; der Kalender dahinter springt mit
   'cal-open-today': () => { S.cursor = new Date(); S.pick = null; renderView(); openDay(todayIso()); },
-  'cal-today': () => { S.cursor = new Date(); S.pick = null; renderView(); animateCal(0); },
+  'week-style': () => { store.set('hk.weekList', !weekList()); renderView(); $('.wk-style')?.focus({ preventScroll: true }); },
+  'cal-today': () => {
+    if (atToday() && calSel() === todayIso()) { openDay(todayIso()); return; }
+    S.cursor = new Date(); S.calSel = todayIso(); S.calPicked = true; S.pick = null; renderView(); animateCal(0);
+  },
   'cal-pick': () => {
     if (S.pick) { closePicker(true); return; }
     S.pick = { y: S.cursor.getFullYear(), m: S.cursor.getMonth() };
@@ -6934,6 +6953,13 @@ const actions = {
     const hit = ev?.target.closest?.('[data-eid]');
     // Am Desktop gehört der zweite Klick eines Doppelklicks zum Anlegen (siehe dblclick), nicht zum Öffnen des Tages
     if (!hit && ev?.detail > 1 && WIDE.matches) return;
+    // Desktop-Raster: ein Klick auf eine freie Zeit legt dort einen Termin an (wie bei Google). Kurz warten, falls es ein Doppelklick wird.
+    if (!hit && WIDE.matches && el.classList.contains('wg-col') && ev?.clientY != null) {
+      const y = ev.clientY - el.getBoundingClientRect().top;
+      clearTimeout(gridNewT);
+      gridNewT = setTimeout(() => { if (modalLayer.hidden && pageLayer.hidden) gridNew(ds, y); }, 260);
+      return;
+    }
     if (hit && (S.calMode === 'week' || sideSheet() || (ds === calSel() && S.calPicked))) { openEntry(hit.dataset.eid); return; }
     // Erster Tipp wählt den Tag (auch heute), ein zweiter Tipp auf denselben Tag öffnet ihn
     if (ds === calSel() && S.calPicked) { openDay(ds); return; }

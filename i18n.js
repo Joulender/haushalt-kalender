@@ -1673,4 +1673,8 @@ const EN = {
   "Entwurf wiederhergestellt": "Draft restored",
   "{n} (Kopie {k})": "{n} (copy {k})",
   "{n} (Kopie)": "{n} (copy)",
+  "Heute (T)": "Today (T)",
+  "Woche als Zeitraster zeigen": "Show week as time grid",
+  "Woche als Liste zeigen": "Show week as list",
+  "Zeitraster": "Time grid",
 };
