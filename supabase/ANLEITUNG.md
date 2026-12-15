@@ -48,3 +48,11 @@ Der Publishable key darf öffentlich sein. Der Secret key gehört **nie** in die
 ## 6. Danach
 
 Sag mir Bescheid. Ich prüfe dann mit dir lokal gegen dein echtes Projekt (Konto anlegen, zweites Gerät, Einladung), und erst nach deinem Okay geht es online.
+
+## Nachträgliche Änderungen (Migrationen)
+
+Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: **SQL Editor** → **New query** → Inhalt der Datei einfügen → **Run**. Jede Datei lässt sich gefahrlos ein zweites Mal ausführen.
+
+| Datei | Wofür |
+|---|---|
+| `supabase/migrations/2026-12-15_gruppen_e2e.sql` | Ende-zu-Ende-Verschlüsselung für Gruppen (ab hk-v64). Ohne sie läuft die App wie bisher, nur der Schalter „Ende-zu-Ende verschlüsseln“ erscheint nicht. |

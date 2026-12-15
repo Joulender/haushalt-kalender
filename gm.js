@@ -76,9 +76,206 @@ async function gmWipe(pid) {
   const st = await gmGet('state', pid).catch(() => null);
   for (const p of Object.values(st?.posts || {})) for (const m of p.media || []) await gmDel('blobs', `${p.group}/${m.id}`).catch(() => {});
   await gmDel('state', pid).catch(() => {});
+  await gmDel('state', `gk:${pid}`).catch(() => {});
+  if (GK.pid === pid) Object.assign(GK, { pid: null, me: null, keys: {}, ok: null, okAt: 0 });
   store.del(gmBadgeKey(pid));
   store.del(gmMuteKey(pid));
   if (GM.pid === pid) { GM.pid = null; GM.st = null; GM.gid = null; }
+}
+
+/* ---------- Ende-zu-Ende-Verschlüsselung für Gruppen ---------- */
+// Jedes Gerät hat ein eigenes Schlüsselpaar (ECDH P-256). Der private Schlüssel ist nicht exportierbar und bleibt in der IndexedDB dieses Geräts.
+// Pro Gruppe gibt es einen zufälligen Gruppenschlüssel (AES-GCM) in Versionen. Ein Gerät, das ihn hat, verpackt ihn für jedes Gerät
+// der anderen Mitglieder einzeln (ECDH + HKDF). Wird jemand entfernt oder verlässt die Gruppe, erzeugt der Ersteller eine neue Version.
+// Verschlüsselt werden Beitragstexte, Titel und Text der Seiten, Fotos und Sprachmemos. Name, Mitglieder, Tage, Reaktionen und Dateigrößen nicht.
+const GK_PRE = 'hke1:';
+const GK_MAGIC = [0x48, 0x4b, 0x47, 0x31]; // „HKG1“
+const GK = { pid: null, me: null, keys: {}, ok: null, okAt: 0 }; // keys[gid][ver] = CryptoKey; ok: Server kennt die Verschlüsselung (null = unbekannt)
+
+async function gkLoad(pid) {
+  if (GK.pid === pid) return GK;
+  const r = await gmGet('state', `gk:${pid}`).catch(() => null);
+  Object.assign(GK, { pid, me: r?.me || null, keys: r?.keys || {}, ok: r?.ok ?? null, okAt: r?.okAt || 0 });
+  return GK;
+}
+const gkSave = () => (GK.pid ? gmPut('state', `gk:${GK.pid}`, { me: GK.me, keys: GK.keys, ok: GK.ok, okAt: GK.okAt }).catch(e => console.warn(e)) : Promise.resolve());
+const gkIsEnc = s => typeof s === 'string' && s.startsWith(GK_PRE);
+const gkOn = gid => (gmGroup(gid)?.e2e || 0) > 0;
+const gkCan = () => GK.pid === GM.pid && GK.ok === true;
+
+// Dieses Gerät: Schlüsselpaar erzeugen und beim Server anmelden (nur der öffentliche Teil geht hin)
+async function gkDevice(pid) {
+  await gkLoad(pid);
+  for (let i = 0; i < 2; i++) {
+    if (!GK.me) {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+      const j = await crypto.subtle.exportKey('jwk', kp.publicKey);
+      GK.me = { dev: uid(), priv: kp.privateKey, pub: { kty: 'EC', crv: 'P-256', x: j.x, y: j.y }, reg: false };
+      await gkSave();
+    }
+    if (GK.me.reg) return GK.me;
+    const r = await sbRpc(pid, 'dk_put', { p_device: GK.me.dev, p_pub: GK.me.pub });
+    if (r?.error === 'taken') { GK.me = null; continue; }
+    if (r?.error) throw new CloudError(T('Die Verschlüsselung ließ sich auf diesem Gerät nicht einrichten.'), 400);
+    GK.me.reg = true;
+    await gkSave();
+    return GK.me;
+  }
+  throw new CloudError(T('Die Verschlüsselung ließ sich auf diesem Gerät nicht einrichten.'), 400);
+}
+
+async function gkKek(pubJwk, info) {
+  const pub = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: pubJwk.x, y: pubJwk.y, ext: true }, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, GK.me.priv, 256);
+  const hk = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: textBytes(info) }, hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+const gkInfo = (gid, ver, dev) => `hk-gruppe|${gid}|${ver}|${dev}`;
+const gkJoin = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
+
+async function gkWrap(gid, ver, key, user, dev, pub) {
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', key));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await gkKek(pub, gkInfo(gid, ver, dev)), raw));
+  return { user, device: dev, wrapped: bytesToB64(gkJoin(iv, ct)) };
+}
+async function gkUnwrap(gid, ver, wrapped, byPub) {
+  const b = b64ToBytes(wrapped);
+  const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, await gkKek(byPub, gkInfo(gid, ver, GK.me.dev)), b.subarray(12));
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', true, ['encrypt', 'decrypt']);
+}
+
+// Aktuelle Version des Gruppenschlüssels auf diesem Gerät (oder null)
+const gkCur = gid => { const v = gmGroup(gid)?.e2e || 0; return v && GK.keys[gid]?.[v] ? { ver: v, key: GK.keys[gid][v] } : null; };
+
+async function gkSeal(gid, text) {
+  if (!text) return text;
+  const k = gkCur(gid);
+  if (!k) throw gkWait(gid);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: textBytes(gid) }, k.key, textBytes(text)));
+  return `${GK_PRE}${k.ver}:${bytesToB64(gkJoin(iv, ct))}`;
+}
+// Klartext bleibt Klartext; null, wenn der Schlüssel fehlt oder der Text nicht passt
+async function gkOpen(gid, s) {
+  if (!gkIsEnc(s)) return s;
+  const m = /^hke1:(\d+):(.+)$/s.exec(s);
+  const key = m && GK.keys[gid]?.[m[1]];
+  if (!key) return null;
+  try {
+    const b = b64ToBytes(m[2]);
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12), additionalData: textBytes(gid) }, key, b.subarray(12)));
+  } catch (e) { console.warn(e); return null; }
+}
+async function gkSealBlob(gid, blob) {
+  const k = gkCur(gid);
+  if (!k) throw gkWait(gid);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ver = new Uint8Array(4); new DataView(ver.buffer).setUint32(0, k.ver);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: textBytes(gid) }, k.key, new Uint8Array(await blob.arrayBuffer())));
+  return new Blob([gkJoin(new Uint8Array(GK_MAGIC), ver, iv, ct)], { type: 'application/octet-stream' });
+}
+// Datei vom Server: verschlüsselt (HKG1) → entschlüsseln; sonst unverändert. null, wenn der Schlüssel fehlt.
+async function gkOpenBlob(gid, blob, mime) {
+  const b = new Uint8Array(await blob.arrayBuffer());
+  if (b.length < 32 || !GK_MAGIC.every((x, i) => b[i] === x)) return blob;
+  const key = GK.keys[gid]?.[new DataView(b.buffer, b.byteOffset + 4, 4).getUint32(0)];
+  if (!key) return null;
+  try {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(8, 20), additionalData: textBytes(gid) }, key, b.subarray(20));
+    return new Blob([pt], { type: mime || '' });
+  } catch (e) { console.warn(e); return null; }
+}
+// Senden wartet auf den Schlüssel: die Warteschlange hält an, der Abgleich läuft weiter
+function gkWait(gid, serverSaysOn = false) {
+  const g = gmGroup(gid);
+  if (serverSaysOn && g) g.e2e = Math.max(g.e2e || 0, 1);
+  const e = new CloudError(T('In „{g}“ fehlt diesem Gerät noch der Schlüssel. Er kommt, sobald ein anderes Mitglied die App offen hat. Dann wird gesendet.', { g: g?.name || '' }), 0);
+  e.wait = true;
+  return e;
+}
+
+// Abgleich der Schlüssel: eigene holen, fehlende für andere Geräte verpacken, nach dem Entfernen erneuern
+async function gkSync(pid) {
+  await gkLoad(pid);
+  if (GK.ok === false && Date.now() - GK.okAt < 6 * 3600e3) return;
+  let r;
+  try {
+    const me = await gkDevice(pid);
+    r = await sbRpc(pid, 'g_keys', { p_device: me.dev });
+  } catch (e) {
+    // Server ohne Verschlüsselung (Migration noch nicht eingespielt): später noch einmal nachsehen
+    if (e instanceof CloudError && (e.status === 404 || e.status === 400)) { GK.ok = false; GK.okAt = Date.now(); await gkSave(); return; }
+    throw e;
+  }
+  GK.ok = true; GK.okAt = Date.now();
+  for (const k of r?.mine || []) {
+    if (GK.keys[k.group]?.[k.ver]) continue;
+    try { (GK.keys[k.group] ||= {})[k.ver] = await gkUnwrap(k.group, k.ver, k.wrapped, k.by_pub); } catch (e) { console.warn('Gruppenschlüssel passt nicht', e); }
+  }
+  for (const g of r?.groups || []) {
+    if (!g.ver) continue;
+    const mine = GK.keys[g.id] || {};
+    const loc = gmGroup(g.id);
+    if (loc) loc.e2e = Math.max(loc.e2e || 0, g.ver);
+    // Jemand mit dem aktuellen Schlüssel ist nicht mehr dabei: neue Version (nur der Ersteller)
+    if (g.stale && mine[g.ver] && loc && gmOwner(loc)) { await gkNewVer(pid, g.id, g.ver, g.devices).catch(e => console.warn(e)); continue; }
+    const vers = Object.keys(mine).map(Number).filter(v => v <= g.ver);
+    for (const v of vers) {
+      const rows = [];
+      for (const d of g.devices || []) if (!(d.vers || []).includes(v)) rows.push(await gkWrap(g.id, v, mine[v], d.user, d.device, d.pub));
+      if (rows.length) await sbRpc(pid, 'g_key_put', { p_group: g.id, p_ver: v, p_new: false, p_by: GK.me.dev, p_rows: rows }).catch(e => console.warn(e));
+    }
+  }
+  await gkSave();
+}
+
+// Neue Version des Gruppenschlüssels: einschalten (cur = 0) oder erneuern
+async function gkNewVer(pid, gid, cur, devices) {
+  const me = await gkDevice(pid);
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  const ver = cur + 1, rows = [];
+  for (const d of devices || []) rows.push(await gkWrap(gid, ver, key, d.user, d.device, d.pub));
+  if (!(devices || []).some(d => d.device === me.dev)) rows.push(await gkWrap(gid, ver, key, acct(pid).uid, me.dev, me.pub));
+  const r = await sbRpc(pid, 'g_key_put', { p_group: gid, p_ver: ver, p_new: true, p_by: me.dev, p_rows: rows });
+  if (r?.error) return false;
+  (GK.keys[gid] ||= {})[ver] = key;
+  const g = gmGroup(gid);
+  if (g) g.e2e = ver;
+  await gkSave();
+  return true;
+}
+
+// Verschlüsselung für eine Gruppe einschalten (Ersteller). Bisherige Beiträge bleiben, wie sie sind.
+async function gkTurnOn(pid, gid) {
+  await gkLoad(pid);
+  await gkDevice(pid);
+  const r = await sbRpc(pid, 'g_keys', { p_device: GK.me.dev });
+  const g = (r?.groups || []).find(x => x.id === gid);
+  if (!g) return false;
+  if (g.ver) { await gkSync(pid); return true; }
+  return gkNewVer(pid, gid, 0, g.devices);
+}
+
+// Nach dem Abgleich: verschlüsselte Texte öffnen. Ohne Schlüssel bleiben sie gesperrt (locked) und werden später erneut versucht.
+async function gkOpenAll() {
+  const st = GM.st;
+  if (!st) return;
+  const open = async (o, f) => {
+    if (gkIsEnc(o[f])) { o.enc = { ...(o.enc || {}), [f]: o[f] }; o[f] = ''; }
+    const c = o.enc?.[f];
+    if (c === undefined) return;
+    const t = await gkOpen(o.group, c);
+    if (t === null) { o.locked = true; return; }
+    o[f] = t;
+    delete o.enc[f];
+  };
+  for (const o of [...Object.values(st.posts), ...Object.values(st.pages)]) {
+    if (o.pending) continue;
+    await open(o, 'text');
+    if ('title' in o) await open(o, 'title');
+    if (o.enc && !Object.keys(o.enc).length) { delete o.enc; delete o.locked; }
+  }
 }
 
 /* ---------- Hilfen ---------- */
@@ -162,7 +359,8 @@ async function gmSync(pid = S.profile?.id, { loud = false } = {}) {
     const st = await gmLoad(pid);
     if (!gmOnline()) { GM.err = sbErrText(0); return false; }
     try {
-      await gmFlush(pid);
+      await gkLoad(pid);
+      let wait = await gmFlush(pid);
       // Löschungen, deren Rückgängig-Zeit abgelaufen ist, während die App zu war
       for (const [k, d] of Object.entries(st.dels)) if (Date.now() - d.at > 12000) await gmDoDel(pid, k);
       const known = Object.keys(st.init).filter(id => st.groups[id]?.status === 'accepted');
@@ -170,7 +368,11 @@ async function gmSync(pid = S.profile?.id, { loud = false } = {}) {
       if (GM.pid !== pid || GM.st !== st) return false;
       gmApply(pid, r, new Set(known));
       st.since = r.now;
-      GM.err = '';
+      // Schlüssel abgleichen, verschlüsselte Texte öffnen, und was auf einen Schlüssel gewartet hat, jetzt senden
+      await gkSync(pid).catch(e => console.warn(e));
+      await gkOpenAll();
+      if (wait && GM.st === st) wait = await gmFlush(pid);
+      GM.err = wait || '';
       GM.lastSync = Date.now();
       await gmSave();
       return true;
@@ -290,7 +492,7 @@ async function gmFlush(pid) {
   while (st.queue.length && GM.st === st) {
     const op = st.queue[0];
     try { await gmRun(pid, op); }
-    catch (e) { if (gmNetErr(e)) throw e; console.warn(e); gmFail(op); }
+    catch (e) { if (e.wait) return e.message; if (gmNetErr(e)) throw e; console.warn(e); gmFail(op); }
     st.queue.shift();
     await gmSave();
   }
@@ -322,19 +524,23 @@ async function gmRun(pid, op) {
   if (op.type === 'post') {
     const post = st.posts[op.id];
     let full = false;
+    const enc = gkOn(op.gid);
+    if (enc && !gkCur(op.gid)) throw gkWait(op.gid);
     for (const m of op.media) {
       if (m.up) continue;
       const path = gmPath(op.gid, m.id);
       const blob = (await gmGet('blobs', path).catch(() => null))?.blob;
-      const r = blob && !full ? await sbRpc(pid, 'g_file_add', { p_group: op.gid, p_path: path, p_bytes: blob.size }) : { error: 'gone' };
+      const up = blob && enc ? await gkSealBlob(op.gid, blob) : blob;
+      const r = blob && !full ? await sbRpc(pid, 'g_file_add', { p_group: op.gid, p_path: path, p_bytes: up.size }) : { error: 'gone' };
       if (r?.error) { if (r.error === 'full') full = true; m.drop = true; continue; }
-      await gmStorage(pid, 'POST', path, blob);
+      await gmStorage(pid, 'POST', path, up);
       m.up = true;
       await gmSave();
     }
     const media = op.media.filter(m => !m.drop).map(({ id, type, mime, duration, bytes }) => ({ id, type, mime, duration, bytes }));
     if (full) toast(T('Die Gruppe „{g}“ hat keinen Platz mehr. Der Beitrag wurde ohne einige Fotos oder Sprachmemos gesendet.', { g: gmGroup(op.gid)?.name || '' }));
-    const r = await sbRpc(pid, 'g_post_put', { p_id: op.id, p_group: op.gid, p_day: op.day, p_text: op.text, p_media: media });
+    const r = await sbRpc(pid, 'g_post_put', { p_id: op.id, p_group: op.gid, p_day: op.day, p_text: enc ? await gkSeal(op.gid, op.text) : op.text, p_media: media });
+    if (r?.error === 'e2e') throw gkWait(op.gid, true);
     if (r?.error) {
       if (post) gmDropPost(post);
       if (r.error !== 'gone') toast(T('Ein Beitrag in „{g}“ ließ sich nicht senden.', { g: gmGroup(op.gid)?.name || '' }));
@@ -345,9 +551,16 @@ async function gmRun(pid, op) {
     return;
   }
   if (op.type === 'page') {
+    const enc = gkOn(op.gid);
+    if (enc && !gkCur(op.gid)) throw gkWait(op.gid);
     for (let i = 0; i < 4; i++) {
-      const r = await sbRpc(pid, 'g_page_put', { p_id: op.id, p_group: op.gid, p_title: op.title, p_text: op.text, p_rev: op.base.rev });
+      const r = await sbRpc(pid, 'g_page_put', { p_id: op.id, p_group: op.gid, p_title: enc ? await gkSeal(op.gid, op.title) : op.title, p_text: enc ? await gkSeal(op.gid, op.text) : op.text, p_rev: op.base.rev });
+      if (r?.error === 'e2e') throw gkWait(op.gid, true);
       if (r?.conflict) {
+        // Die Fassung vom Server kann verschlüsselt sein
+        const rt = await gkOpen(op.gid, r.title), rx = await gkOpen(op.gid, r.text);
+        if (rt === null || rx === null) throw gkWait(op.gid);
+        r.title = rt; r.text = rx;
         // Jemand war schneller: eigene Änderungen auf seinen Stand übertragen
         const title = op.title !== op.base.title ? op.title : r.title;
         const text = mergeLines(op.base.text, op.text, r.text);
@@ -474,7 +687,7 @@ function gmGroupsHTML() {
       <div class="gm-inv">
         ${gmAvatar(g)}
         <p><b>${esc(g.owner_name || '')}</b> ${T('lädt dich in die Gruppe ein:')} „${esc(g.name)}“</p>
-        ${gmPrivacy(true)}
+        ${gmPrivacy(true, g)}
         <div class="gm-inv-act">
           <button class="btn soft sm" data-action="gm-answer" data-id="${g.id}" data-a="0">${T('Ablehnen')}</button>
           <button class="btn primary sm" data-action="gm-answer" data-id="${g.id}" data-a="1">${T('Annehmen')}</button>
@@ -573,6 +786,7 @@ function gmPostHTML(g, p) {
     </header>
     ${p.failed ? `<p class="gm-failbar"><span>${T('Der Beitrag ließ sich nicht senden.')}</span><button type="button" class="btn soft sm" data-action="gm-retry" data-id="${p.id}">${T('Erneut senden')}</button></p>` : ''}
     ${p.text ? `<p class="gm-ptext">${gmText(p.text)}</p>` : ''}
+    ${p.locked ? gmLockedHTML() : ''}
     ${photos.length ? `<div class="photos gm-photos">${photos.map((m, i) => `<button type="button" class="photo" data-action="gm-photo" data-path="${gmPath(p.group, m.id)}" aria-label="${T('Foto {n} von {w} öffnen', { n: i + 1, w: esc(who) })}"><img data-gpath="${gmPath(p.group, m.id)}" alt=""></button>`).join('')}</div>` : ''}
     ${memos.length ? `<ul class="memos">${memos.map((m, i) => `<li class="memo"><span class="memo-label">${ICON.mic}${T('Sprachmemo {n}', { n: i + 1 })}<small>${fmtDur(m.duration || 0)}</small></span><audio controls preload="metadata" data-gpath="${gmPath(p.group, m.id)}"></audio></li>`).join('')}</ul>` : ''}
     <div class="gm-reacts">
@@ -588,7 +802,7 @@ function gmPagesHTML(g) {
       <div class="gm-psh"><h2>${T('Freie Seiten')}</h2><button class="btn soft sm" data-action="gm-page-new">${ICON.plus}${T('Neue Seite')}</button></div>
       ${pages.length ? `<ul class="gm-plist">${pages.map(pg => { const pr = listProgress(pg.text); return `<li><button class="gm-prow" data-action="gm-page" data-id="${pg.id}" aria-label="${esc(T('Seite {t} öffnen', { t: pg.title || T('Ohne Titel') }))}${pr.total ? esc(T(', {d} von {n} erledigt', { d: pr.done, n: pr.total })) : ''}">
         <span class="gm-pic" aria-hidden="true">${ICON.note}</span>
-        <span class="gm-row-tx"><b>${esc(pg.title || T('Ohne Titel'))}</b><small>${esc(T('Zuletzt: {w}', { w: gmName(g, pg.edited_by || pg.author) }))}${pg.pending ? ` · ${T('wird gesendet')}` : ''}</small></span>
+        <span class="gm-row-tx"><b>${esc(pg.title || T(pg.locked ? 'Verschlüsselte Seite' : 'Ohne Titel'))}</b><small>${esc(T('Zuletzt: {w}', { w: gmName(g, pg.edited_by || pg.author) }))}${pg.pending ? ` · ${T('wird gesendet')}` : ''}</small></span>
         ${pr.total ? `<span class="gm-prog" aria-hidden="true">${pr.done}/${pr.total}</span>` : ''}
         <span class="gm-chev" aria-hidden="true">${ICON.right}</span></button></li>`; }).join('')}</ul>`
         : `<p class="gm-none">${T('Seiten bearbeitet ihr alle zusammen, zum Beispiel eine Gesamtnotiz, eine Packliste oder Ideen.')}</p>`}
@@ -609,7 +823,11 @@ async function gmBlob(path) {
   const c = await gmGet('blobs', path).catch(() => null);
   if (c?.blob) return c.blob;
   if (!gmOnline() || !GM.pid) return null;
-  const b = await gmStorage(GM.pid, 'GET', path).catch(() => null);
+  const raw = await gmStorage(GM.pid, 'GET', path).catch(() => null);
+  if (!raw) return null;
+  const [gid, mid] = path.split('/');
+  const m = Object.values(GM.st?.posts || {}).flatMap(p => (p.group === gid ? p.media || [] : [])).find(x => x.id === mid);
+  const b = await gkOpenBlob(gid, raw, m?.mime);
   if (b) await gmPut('blobs', path, { blob: b, pid: GM.pid }).catch(() => {});
   return b;
 }
@@ -626,7 +844,34 @@ function gmHydrate(root) {
 /* ---------- Gruppen ---------- */
 
 // Hinweis zur Verschlüsselung: beim Anlegen, in der Einladung und im Gruppenmenü
-const gmPrivacy = (short = false) => `<p class="gm-privacy">${ICON.lock}<span>${T(short ? 'Nicht verschlüsselt: Beiträge, Fotos und Sprachmemos liegen in dieser Version lesbar auf dem Server der App.' : 'Gut zu wissen: Beiträge, Fotos und Sprachmemos der Gruppe liegen in dieser Version unverschlüsselt auf dem Server der App. Alle in der Gruppe sehen alles, was in der Gruppe steht. Dein eigenes Tagebuch bleibt davon getrennt.')}</span></p>`;
+const gmPrivacy = (short = false, g = null) => (g?.e2e > 0 ? `<p class="gm-privacy on">${ICON.lock}<span>${T(short ? 'Ende-zu-Ende verschlüsselt: Beiträge, Seiten, Fotos und Sprachmemos können nur die Mitglieder lesen.' : 'Ende-zu-Ende verschlüsselt: Beiträge, Seiten, Fotos und Sprachmemos können nur die Mitglieder lesen, nicht der Server der App. Sichtbar bleiben der Name der Gruppe, wer dabei ist, an welchen Tagen etwas geschrieben wurde, Reaktionen und Dateigrößen.')}</span></p>` : `<p class="gm-privacy">${ICON.lock}<span>${T(short ? 'Nicht verschlüsselt: Beiträge, Fotos und Sprachmemos liegen in dieser Version lesbar auf dem Server der App.' : 'Gut zu wissen: Beiträge, Fotos und Sprachmemos der Gruppe liegen in dieser Version unverschlüsselt auf dem Server der App. Alle in der Gruppe sehen alles, was in der Gruppe steht. Dein eigenes Tagebuch bleibt davon getrennt.')}</span></p>`);
+const gmLockedHTML = () => `<p class="gm-locked">${ICON.lock}<span>${T('Verschlüsselt. Wird lesbar, sobald ein anderes Mitglied die App offen hat.')}</span></p>`;
+
+// Ersteller schaltet die Verschlüsselung für eine bestehende Gruppe ein
+async function gmE2eOn(gid) {
+  const pid = S.profile.id, g = gmGroup(gid);
+  if (!g || !gmOwner(g)) return;
+  if (!gmOnline()) { toast('Zum Einschalten brauchst du Internet.'); return; }
+  const ok = await confirmDialog({
+    title: 'Verschlüsselung einschalten?',
+    text: 'Ab jetzt können nur die Mitglieder Beiträge, Seiten, Fotos und Sprachmemos lesen, nicht der Server der App. Freie Seiten und deine eigenen Beiträge werden gleich neu verschlüsselt. Beiträge der anderen und Fotos, die schon da sind, bleiben wie bisher. Alle brauchen die neueste Version der App. Das lässt sich nicht wieder ausschalten.',
+    ok: 'Einschalten',
+  });
+  if (!ok) return;
+  try {
+    if (!(await gkTurnOn(pid, gid))) throw new Error();
+  } catch (e) { toast(T('Die Verschlüsselung ließ sich nicht einschalten. Versuch es später noch einmal.')); return; }
+  // Seiten und eigene Beiträge noch einmal senden, jetzt verschlüsselt
+  for (const pg of Object.values(GM.st.pages)) if (pg.group === gid && !pg.deleted && !pg.locked) gmQueue({ type: 'page', id: pg.id, gid, title: pg.title, text: pg.text, base: { title: pg.title, text: pg.text, rev: pg.rev } });
+  for (const p of Object.values(GM.st.posts)) if (p.group === gid && p.author === gmMe() && !p.pending && !p.locked && p.text) gmQueue({ type: 'post', id: p.id, gid, day: p.day, text: p.text, media: (p.media || []).map(m => ({ ...m, up: true })) });
+  await gmSave();
+  closeModal();
+  toast(T('„{g}“ ist jetzt Ende-zu-Ende verschlüsselt', { g: g.name }));
+  await gmSync(pid);
+}
+
+// Beim Anlegen: Schalter, wenn der Server die Verschlüsselung kennt
+const gmE2eField = () => (gkCan() ? `<label class="check-row gm-e2e"><input type="checkbox" name="e2e" checked><span><b>${T('Ende-zu-Ende verschlüsseln')}</b><small>${T('Beiträge, Seiten, Fotos und Sprachmemos können dann nur die Mitglieder lesen, nicht der Server der App. Alle brauchen dafür die neueste Version der App.')}</small></span></label>` : gmPrivacy());
 const gmColorField = sel => `<fieldset class="field"><legend>${T('Farbe')}</legend>${swatches(sel)}</fieldset>`;
 const gmEmojiField = cur => `<div class="field"><label for="gm-emoji">${T('Emoji (optional)')}</label>
   <div class="gm-emo-row"><input id="gm-emoji" name="emoji" maxlength="8" autocomplete="off" value="${esc(cur || '')}" placeholder="🙂" class="gm-emo-in">
@@ -686,7 +931,7 @@ async function gmNewGroup() {
       ${gmColorField('himmel')}
       ${gmFriendPicks(null)}
       ${gmIdField()}
-      ${gmPrivacy()}`,
+      ${gmE2eField()}`,
     validate: async fd => {
       if (!gmEmojiOk(String(fd.get('emoji') || '').trim())) return 'Wähle ein einzelnes Emoji oder lass das Feld leer.';
       const bad = await gmCheckId(pid, fd, box, null);
@@ -702,11 +947,14 @@ async function gmNewGroup() {
   try {
     const r = await sbRpc(pid, 'g_create', { p_id: id, p_name: String(fd.get('name')).trim(), p_color: fd.get('color') || '', p_emoji: String(fd.get('emoji') || '').trim() });
     if (r?.error) throw new Error(T(r.error === 'many' ? 'Du hast schon sehr viele Gruppen angelegt.' : 'Die Gruppe ließ sich nicht anlegen.'));
+    let encFail = false;
+    if (fd.get('e2e')) { await gmSync(pid); encFail = !(await gkTurnOn(pid, id).catch(e => { console.warn(e); return false; })); }
     const fails = await gmInviteAll(pid, id, gmWho(fd, box));
     GM.gid = id;
     GM.tab = 'diary';
     await gmSync(pid);
-    toast(fails ? T('Gruppe angelegt. {n} Person(en) ließen sich nicht einladen.', { n: fails }) : T('Gruppe „{g}“ angelegt', { g: String(fd.get('name')).trim() }));
+    toast(encFail ? T('Gruppe angelegt, aber die Verschlüsselung ließ sich nicht einschalten. Du kannst sie im Gruppenmenü einschalten.')
+      : fails ? T('Gruppe angelegt. {n} Person(en) ließen sich nicht einladen.', { n: fails }) : T('Gruppe „{g}“ angelegt', { g: String(fd.get('name')).trim() }));
   } catch (e) { toast(e.message || T('Die Gruppe ließ sich nicht anlegen.')); }
 }
 
@@ -753,7 +1001,8 @@ function gmMenu() {
         ${own && m.uid !== me ? `<button type="button" class="btn soft sm" data-gm-remove="${m.uid}" aria-label="${esc(T(m.status === 'pending' ? 'Einladung an {n} zurückziehen' : '{n} entfernen', { n: m.name || '' }))}">${T(m.status === 'pending' ? 'Einladung zurückziehen' : 'Entfernen')}</button>` : ''}
       </li>`).join('')}</ul>
     ${own && gmSlots(g) > 0 ? `<button type="button" class="btn soft wide" data-gm-act="invite">${ICON.plus}${T('Personen einladen')}</button>` : ''}
-    ${gmPrivacy(true)}
+    ${gmPrivacy(true, g)}
+    ${own && gkCan() && !(g.e2e > 0) ? `<button type="button" class="btn soft wide" data-gm-act="e2e">${ICON.lock}${T('Ende-zu-Ende-Verschlüsselung einschalten')}</button>` : ''}
     <div class="gm-mute">${gmMuteHTML(g)}</div>
     <p class="help gm-space">${T('Speicher der Gruppe: {u} von {m} MB belegt', { u: gmMB(g.used || 0), m: 200 })}</p>
     <div class="gm-macts">
@@ -779,7 +1028,7 @@ function gmMenu() {
     toast(T(ms ? '„{g}“ stumm geschaltet' : 'Hinweise für „{g}“ wieder an', { g: g.name }));
   });
   modalLayer.querySelectorAll('[data-gm-remove]').forEach(b => b.addEventListener('click', () => gmRemove(g.id, b.dataset.gmRemove)));
-  modalLayer.querySelectorAll('[data-gm-act]').forEach(b => b.addEventListener('click', () => ({ invite: gmInvite, edit: gmEdit, leave: gmLeave, delete: gmDeleteGroup, export: gmExport })[b.dataset.gmAct](g.id)));
+  modalLayer.querySelectorAll('[data-gm-act]').forEach(b => b.addEventListener('click', () => ({ invite: gmInvite, edit: gmEdit, leave: gmLeave, delete: gmDeleteGroup, export: gmExport, e2e: gmE2eOn })[b.dataset.gmAct](g.id)));
 }
 
 // Stumm schalten für 8 Stunden, 1 Woche oder immer; ist es an, steht dort bis wann
@@ -1040,6 +1289,7 @@ async function gmWrite(postId = null, day = null, ret = gmDpDay()) {
   if (!g) return;
   const p = postId ? GM.st.posts[postId] : null;
   if (p && p.author !== gmMe()) return;
+  if (p?.locked) { toast(T('Dieser Beitrag ist verschlüsselt. Er wird lesbar, sobald ein anderes Mitglied die App offen hat.')); return; }
   const today = todayIso();
   GMC.items = (p?.media || []).map(m => ({ ...m, old: true }));
   GMC.gone = [];
@@ -1326,6 +1576,8 @@ function gmPage(id = null) {
   const isNew = !id;
   id = id || uid();
   const pg = GM.st.pages[id] || { id, group: g.id, author: gmMe(), title: '', text: '', rev: 0 };
+  if (pg.locked) { toast(T('Diese Seite ist verschlüsselt. Sie wird lesbar, sobald ein anderes Mitglied die App offen hat.')); return; }
+  if (isNew && gkOn(g.id) && !gkCur(g.id)) { toast(T('Neue Seiten gehen, sobald dieses Gerät den Schlüssel der Gruppe hat. Er kommt, sobald ein anderes Mitglied die App offen hat.')); return; }
   const canDel = !isNew && (pg.author === gmMe() || gmOwner(g));
   let base = { title: pg.title, text: pg.text, rev: pg.rev };
   openModal(`
