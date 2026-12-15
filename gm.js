@@ -223,7 +223,8 @@ async function gkSync(pid) {
     const vers = Object.keys(mine).map(Number).filter(v => v <= g.ver);
     for (const v of vers) {
       const rows = [];
-      for (const d of g.devices || []) if (!(d.vers || []).includes(v)) rows.push(await gkWrap(g.id, v, mine[v], d.user, d.device, d.pub));
+      // Mitglieder ohne ältere Beiträge bekommen erst die Schlüssel ab ihrem Beitritt (d.from)
+      for (const d of g.devices || []) if (!(d.vers || []).includes(v) && v >= (d.from || 1)) rows.push(await gkWrap(g.id, v, mine[v], d.user, d.device, d.pub));
       if (rows.length) await sbRpc(pid, 'g_key_put', { p_group: g.id, p_ver: v, p_new: false, p_by: GK.me.dev, p_rows: rows }).catch(e => console.warn(e));
     }
   }
@@ -958,13 +959,29 @@ async function gmNewGroup() {
   } catch (e) { toast(e.message || T('Die Gruppe ließ sich nicht anlegen.')); }
 }
 
-async function gmInviteAll(pid, gid, ids) {
+async function gmInviteAll(pid, gid, ids, noHistory = false) {
   let fails = 0;
   for (const u of ids) {
     const r = await sbRpc(pid, 'g_invite', { p_group: gid, p_user: u }).catch(() => ({ error: 'net' }));
-    if (r?.error) fails++;
+    if (r?.error) { fails++; continue; }
+    // Ohne ältere Beiträge: gleich festlegen, bevor die Person annimmt
+    if (noHistory) await sbRpc(pid, 'g_member_history', { p_group: gid, p_user: u, p_on: false }).catch(e => console.warn(e));
   }
   return fails;
+}
+
+// Beim Einladen: dürfen Neue sehen, was vorher geschrieben wurde? (pro Person später im Gruppenmenü änderbar)
+const gmHistField = () => `<label class="check-row"><input type="checkbox" name="hist" checked><span><b>${T('Ältere Beiträge sehen')}</b><small>${T('Neue sehen auch, was vor ihrem Beitritt geschrieben wurde. Aus: nur Beiträge ab dem Beitritt. Lässt sich pro Person im Gruppenmenü ändern.')}</small></span></label>`;
+
+async function gmSetHistory(gid, user, on, el) {
+  const pid = S.profile.id, m = gmMember(gmGroup(gid), user);
+  const back = () => { if (el) el.checked = !on; };
+  if (!gmOnline()) { back(); toast('Dafür brauchst du Internet.'); return; }
+  const r = await sbRpc(pid, 'g_member_history', { p_group: gid, p_user: user, p_on: on }).catch(e => ({ error: e.status === 404 ? 'old' : 'net' }));
+  if (r?.error) { back(); toast(T(r.error === 'old' ? 'Das geht erst, wenn der Server aktualisiert ist.' : 'Das hat nicht geklappt. Versuch es noch einmal.')); return; }
+  if (m) m.history = on;
+  toast(T(on ? '{n} sieht jetzt auch ältere Beiträge' : '{n} sieht nur noch Beiträge ab dem Beitritt', { n: m?.name || '' }));
+  gmSync(pid).catch(() => {});
 }
 
 async function gmAnswer(gid, accept) {
@@ -997,8 +1014,9 @@ function gmMenu() {
     <h3 class="gm-mh">${T('Personen')} <small>${people.length}/10</small></h3>
     <ul class="gm-ml">${people.map(m => `
       <li class="gm-m"><span class="gm-pav" style="--c:${gmColor(m.color)}" aria-hidden="true">${esc((m.name || '?').slice(0, 1).toUpperCase())}</span>
-        <span class="gm-mw"><b>${esc(m.uid === me ? T('Du') : m.name || m.handle || '')}</b><small>${esc(m.uid === g.owner ? T('verwaltet die Gruppe') : m.status === 'pending' ? T('eingeladen, hat noch nicht angenommen') : T('Mitglied'))}</small></span>
+        <span class="gm-mw"><b>${esc(m.uid === me ? T('Du') : m.name || m.handle || '')}</b><small>${esc(m.uid === g.owner ? T('verwaltet die Gruppe') : m.status === 'pending' ? T('eingeladen, hat noch nicht angenommen') : T('Mitglied'))}${m.history === false && m.uid !== g.owner ? ` · ${esc(T('sieht Beiträge ab dem Beitritt'))}` : ''}</small></span>
         ${own && m.uid !== me ? `<button type="button" class="btn soft sm" data-gm-remove="${m.uid}" aria-label="${esc(T(m.status === 'pending' ? 'Einladung an {n} zurückziehen' : '{n} entfernen', { n: m.name || '' }))}">${T(m.status === 'pending' ? 'Einladung zurückziehen' : 'Entfernen')}</button>` : ''}
+        ${own && m.uid !== me && 'history' in m ? `<label class="gm-hist switch-row"><span>${T('Ältere Beiträge sehen')}<small class="msub">${T('Auch, was vor dem Beitritt geschrieben wurde')}</small></span><input type="checkbox" role="switch" class="switch" data-gm-hist="${m.uid}" aria-label="${esc(T('{n} darf ältere Beiträge sehen', { n: m.name || '' }))}"${m.history === false ? '' : ' checked'}></label>` : ''}
       </li>`).join('')}</ul>
     ${own && gmSlots(g) > 0 ? `<button type="button" class="btn soft wide" data-gm-act="invite">${ICON.plus}${T('Personen einladen')}</button>` : ''}
     ${gmPrivacy(true, g)}
@@ -1028,6 +1046,7 @@ function gmMenu() {
     toast(T(ms ? '„{g}“ stumm geschaltet' : 'Hinweise für „{g}“ wieder an', { g: g.name }));
   });
   modalLayer.querySelectorAll('[data-gm-remove]').forEach(b => b.addEventListener('click', () => gmRemove(g.id, b.dataset.gmRemove)));
+  modalLayer.querySelectorAll('[data-gm-hist]').forEach(b => b.addEventListener('change', () => gmSetHistory(g.id, b.dataset.gmHist, b.checked, b)));
   modalLayer.querySelectorAll('[data-gm-act]').forEach(b => b.addEventListener('click', () => ({ invite: gmInvite, edit: gmEdit, leave: gmLeave, delete: gmDeleteGroup, export: gmExport, e2e: gmE2eOn })[b.dataset.gmAct](g.id)));
 }
 
@@ -1053,7 +1072,7 @@ async function gmInvite(gid) {
   const box = { btn: 'Einladen' };
   const fd = await formDialog({
     title: 'Personen einladen', ok: 'Einladen',
-    body: `${gmFriendPicks(g)}${gmIdField()}<p class="help">${T('Noch {n} Plätze frei. Eingeladene sehen die Gruppe, sobald sie annehmen.', { n: gmSlots(g) })}</p>`,
+    body: `${gmFriendPicks(g)}${gmIdField()}${(g?.members || []).some(m => 'history' in m) ? gmHistField() : ''}<p class="help">${T('Noch {n} Plätze frei. Eingeladene sehen die Gruppe, sobald sie annehmen.', { n: gmSlots(g) })}</p>`,
     validate: async fd => {
       const bad = await gmCheckId(pid, fd, box, g);
       if (bad) return bad;
@@ -1063,7 +1082,7 @@ async function gmInvite(gid) {
   });
   if (!fd) return;
   const ids = gmWho(fd, box);
-  const fails = await gmInviteAll(pid, gid, ids);
+  const fails = await gmInviteAll(pid, gid, ids, !fd.get('hist'));
   await gmSync(pid);
   toast(fails ? T('{n} Person(en) ließen sich nicht einladen.', { n: fails }) : T(ids.length === 1 ? '1 Person eingeladen' : '{n} Personen eingeladen', { n: ids.length }));
 }
