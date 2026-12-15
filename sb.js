@@ -1595,6 +1595,51 @@ function friendRow(f) {
 }
 
 let frFilter = 'all', frFrom = ''; // frFrom: von wo die Freunde geöffnet wurden (gm = Gemeinsam)
+// Freunde: im Reiter „Gemeinsam“ als eigener Bereich (Gruppen | Freunde), aus dem Profilmenü weiter als Fenster
+const frInline = () => frFrom === 'gm' && S.view === 'shared';
+function friendsBodyHTML() {
+  const all = friendList(), none = friendsIn(null).length;
+  if (frFilter !== 'all' && !(frFilter === 'none' && none) && !fcatById(frFilter)) frFilter = 'all';
+  // Jede Person nur einmal (A–Z), die Kategorien filtern
+  const chips = [['all', T('Alle'), all.length, ''], ...fcatList().map(c => [c.id, fcatName(c), friendsIn(c.id).length, colorOf(c.color)]), ...(none ? [['none', T('Ohne Kategorie'), none, '']] : [])];
+  return `
+    <p class="m-text">${T('Trag Personen mit ihrer öffentlichen ID ein. Beim Teilen setzt du dann nur noch Häkchen. Wer eingetragen ist, merkt davon nichts, und deine Kategorien sieht nur du.')}</p>
+    <div class="plus-list">
+      <button class="plus-item" data-action="friend-add"><span class="pi-ic">${ICON.plus}</span><span class="pi-tx"><b>${T('Freund hinzufügen')}</b><small>${T('Mit der öffentlichen ID')}</small></span></button>
+    </div>
+    ${all.length ? `<div class="fr-chips" role="group" aria-label="${T('Nach Kategorie filtern')}">${chips.map(([k, n, c, col]) => `<button type="button" class="fr-chip" data-f="${k}" aria-pressed="${frFilter === k}">${col ? `<i style="--c:${col}"></i>` : ''}<span>${esc(n)}</span><small>${c}</small></button>`).join('')}</div>` : ''}
+    ${all.length > 8 ? `<label class="field fr-search"><span class="sr">${T('Suchen')}</span><input type="search" placeholder="${T('Name oder ID suchen')}" autocomplete="off"></label>` : ''}
+    <div class="fr-list">${all.map(friendRow).join('')}</div>
+    <p class="fr-empty" hidden></p>`;
+}
+// Filter und Suche in der Liste (im Fenster oder im Reiter)
+function friendsBind(root) {
+  const all = friendList();
+  const q = $('.fr-search input', root);
+  const apply = () => {
+    const v = (q?.value || '').trim().toLowerCase();
+    let n = 0;
+    root.querySelectorAll('.fr-row').forEach(r => {
+      const f = friendById(r.dataset.id);
+      const inF = frFilter === 'all' || (frFilter === 'none' ? !f.cats.some(c => fcatById(c)) : f.cats.includes(frFilter));
+      const hit = inF && (!v || r.dataset.q.includes(v));
+      r.hidden = !hit;
+      if (hit) n++;
+    });
+    const e = $('.fr-empty', root);
+    if (!e) return;
+    e.hidden = n > 0;
+    e.textContent = T(!all.length ? 'Noch niemand in deiner Liste.' : v ? 'Niemand gefunden.' : 'In dieser Kategorie ist noch niemand. Personen fügst du unter „Kategorien“ hinzu.');
+  };
+  root.querySelectorAll('.fr-chip').forEach(b => b.addEventListener('click', () => {
+    frFilter = b.dataset.f;
+    root.querySelectorAll('.fr-chip').forEach(x => x.setAttribute('aria-pressed', x === b));
+    apply();
+  }));
+  q?.addEventListener('input', apply);
+  apply();
+}
+
 async function friendsPage() {
   const pid = S.profile.id;
   closeModal();
@@ -1603,44 +1648,14 @@ async function friendsPage() {
     if (go) acctSetupDialog();
     return;
   }
+  // Im Reiter „Gemeinsam“: den Bereich Freunde zeigen statt eines Fensters
+  if (frInline()) { GM.sec = 'friends'; store.set('hk.gmSec', 'friends'); await renderGm($('#view')); return; }
   await friendsSync(pid);
-  const all = friendList(), none = friendsIn(null).length;
-  if (frFilter !== 'all' && !(frFilter === 'none' && none) && !fcatById(frFilter)) frFilter = 'all';
-  // Jede Person nur einmal (A–Z), die Kategorien filtern
-  const chips = [['all', T('Alle'), all.length, ''], ...fcatList().map(c => [c.id, fcatName(c), friendsIn(c.id).length, colorOf(c.color)]), ...(none ? [['none', T('Ohne Kategorie'), none, '']] : [])];
   openModal(`
     <h2 class="m-title" id="fr-title">${T('Freunde')}</h2>
-    <p class="m-text">${T('Trag Personen mit ihrer öffentlichen ID ein. Beim Teilen setzt du dann nur noch Häkchen. Wer eingetragen ist, merkt davon nichts, und deine Kategorien sieht nur du.')}</p>
-    <div class="plus-list">
-      <button class="plus-item" data-action="friend-add"><span class="pi-ic">${ICON.plus}</span><span class="pi-tx"><b>${T('Freund hinzufügen')}</b><small>${T('Mit der öffentlichen ID')}</small></span></button>
-    </div>
-    ${all.length ? `<div class="fr-chips" role="group" aria-label="${T('Nach Kategorie filtern')}">${chips.map(([k, n, c, col]) => `<button type="button" class="fr-chip" data-f="${k}" aria-pressed="${frFilter === k}">${col ? `<i style="--c:${col}"></i>` : ''}<span>${esc(n)}</span><small>${c}</small></button>`).join('')}</div>` : ''}
-    ${all.length > 8 ? `<label class="field fr-search"><span class="sr">${T('Suchen')}</span><input type="search" placeholder="${T('Name oder ID suchen')}" autocomplete="off"></label>` : ''}
-    <div class="fr-list">${all.map(friendRow).join('')}</div>
-    <p class="fr-empty" hidden></p>
-    <div class="m-actions"><button class="btn soft" data-action="fcat-manage">${T('Kategorien')}</button><button class="btn primary" ${frFrom === 'gm' ? 'data-action="close-modal"' : 'data-action="profile-menu"'} data-esc>${T('Fertig')}</button></div>`, { label: 'fr-title' });
-  const q = $('.fr-search input', modalLayer);
-  const apply = () => {
-    const v = (q?.value || '').trim().toLowerCase();
-    let n = 0;
-    modalLayer.querySelectorAll('.fr-row').forEach(r => {
-      const f = friendById(r.dataset.id);
-      const inF = frFilter === 'all' || (frFilter === 'none' ? !f.cats.some(c => fcatById(c)) : f.cats.includes(frFilter));
-      const hit = inF && (!v || r.dataset.q.includes(v));
-      r.hidden = !hit;
-      if (hit) n++;
-    });
-    const e = $('.fr-empty', modalLayer);
-    e.hidden = n > 0;
-    e.textContent = T(!all.length ? 'Noch niemand in deiner Liste.' : v ? 'Niemand gefunden.' : 'In dieser Kategorie ist noch niemand. Personen fügst du unter „Kategorien“ hinzu.');
-  };
-  modalLayer.querySelectorAll('.fr-chip').forEach(b => b.addEventListener('click', () => {
-    frFilter = b.dataset.f;
-    modalLayer.querySelectorAll('.fr-chip').forEach(x => x.setAttribute('aria-pressed', x === b));
-    apply();
-  }));
-  q?.addEventListener('input', apply);
-  apply();
+    ${friendsBodyHTML()}
+    <div class="m-actions"><button class="btn soft" data-action="fcat-manage">${T('Kategorien')}</button><button class="btn primary" data-action="profile-menu" data-esc>${T('Fertig')}</button></div>`, { label: 'fr-title' });
+  friendsBind(modalLayer);
 }
 
 // Kategorien und „Darf ändern“ für eine Person (beim Hinzufügen und beim Bearbeiten gleich)
@@ -1710,7 +1725,7 @@ async function friendEdit(id) {
     if (!ok) return friendEdit(id);
     await putFriends(list => { const i = list.findIndex(x => x.id === id); if (i >= 0) list[i] = { id, del: true, updatedAt: Date.now() }; });
     friendsPage();
-    toast(T('{n} entfernt', { n: fname(f) }), async () => { await saveFriend(f); if (!modalLayer.hidden && $('#fr-title', modalLayer)) friendsPage(); });
+    toast(T('{n} entfernt', { n: fname(f) }), async () => { await saveFriend(f); if ((!modalLayer.hidden && $('#fr-title', modalLayer)) || (frInline() && GM.sec === 'friends')) friendsPage(); });
     return;
   }
   if (!fd) return friendsPage();

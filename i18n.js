@@ -1593,4 +1593,9 @@ const EN = {
   '{n} ansehen': 'View {n}',
   'Ort': 'Place',
   'Online-Meeting': 'Online meeting',
+  // Freunde im Reiter Gemeinsam (hk-v57)
+  'Bereich': 'Section',
+  'Gruppen': 'Groups',
+  '1 Einladung': '1 invitation',
+  '{n} Einladungen': '{n} invitations',
 };

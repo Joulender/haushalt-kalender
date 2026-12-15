@@ -2369,3 +2369,10 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 .ev-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .ev-details { border-top: 1px solid var(--line); padding-top: 12px; }
 .ev-view a.btn { text-decoration: none; }
+
+/* ================= Gemeinsam: Gruppen | Freunde (hk-v57) ================= */
+.gm-sec { flex: none; }
+.gm-sec > button { min-height: 44px; display: inline-flex; align-items: center; gap: 6px; }
+.gm-sec .gm-new { min-width: 20px; height: 20px; font-size: 12px; line-height: 20px; padding: 0 6px; }
+.gm-friends { display: grid; gap: 14px; margin-top: 14px; }
+.gm-friends .m-text { margin: 0; color: var(--muted); }
