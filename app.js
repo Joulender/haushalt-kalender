@@ -4595,7 +4595,8 @@ function mapPopup(g) {
 function fitMapHeight() {
   const v = $('.view-map');
   if (!v || v.classList.contains('travel')) return;
-  const tb = $('.tabbar')?.getBoundingClientRect().height || 0;
+  // Am Desktop steht die Reiterleiste als Seitenleiste links und nimmt unten keinen Platz weg
+  const tb = matchMedia('(min-width: 900px)').matches ? 0 : $('.tabbar')?.getBoundingClientRect().height || 0;
   v.style.height = `${Math.max(320, Math.floor(innerHeight - (v.getBoundingClientRect().top + scrollY) - tb))}px`;
   MAP.map?.invalidateSize();
 }

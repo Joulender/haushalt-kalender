@@ -2376,3 +2376,32 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 .gm-sec .gm-new { min-width: 20px; height: 20px; font-size: 12px; line-height: 20px; padding: 0 6px; }
 .gm-friends { display: grid; gap: 14px; margin-top: 14px; }
 .gm-friends .m-text { margin: 0; color: var(--muted); }
+
+/* ================= Desktop: Seitenleiste statt Reiterleiste unten (hk-v58) ================= */
+@media (min-width: 900px) {
+  :root { --side-w: 232px; --tabbar-h: 0px; }
+  #app { padding-left: var(--side-w); }
+  .tabbar, body.sheet-open .tabbar {
+    top: 0; bottom: 0; left: 0; right: auto; width: var(--side-w);
+    flex-direction: column; justify-content: flex-start; align-items: stretch; gap: 4px;
+    padding: calc(var(--safe-t) + 18px) 14px 18px;
+    background: var(--surface); box-shadow: 1px 0 0 var(--line);
+  }
+  .tabbar::before { content: "Haushalt"; font: 800 22px/1 var(--font); letter-spacing: -.03em; color: var(--ink); padding: 4px 12px 18px; }
+  .tab {
+    flex: none; flex-direction: row; justify-content: flex-start; gap: 12px;
+    min-height: 46px; padding: 0 12px; border-radius: 12px;
+    font-size: 15px; font-weight: 600; color: var(--muted);
+    transition: background-color .2s var(--ease-out);
+  }
+  .tab svg { width: 22px; height: 22px; padding: 0; border-radius: 0; background: none; flex: none; }
+  .tab[aria-current="page"] svg { background: none; }
+  .tab:hover { background: color-mix(in srgb, var(--surface-2) 70%, transparent); color: var(--ink); }
+  .tab[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
+  .tab:active svg { transform: none; }
+  /* Der Bereich steht schon in der Seitenleiste: oben nicht noch einmal */
+  .topbar-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .topbar { justify-content: flex-end; gap: 12px; }
+  .view { padding-bottom: calc(var(--safe-b) + 32px); }
+  #fab-slot .fab { right: max(16px, calc((100vw - var(--side-w) - 1080px) / 2 + 16px)); }
+}
