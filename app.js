@@ -3758,8 +3758,10 @@ async function lockNow() {
   render();
 }
 
-function profileMenu() {
+function profileMenu(tab = S.menuTab || 'settings') {
   const p = S.profile;
+  // Konto braucht etwas (Passwort, E-Mail): Punkt am Reiter
+  const due = typeof acctMenuHTML === 'function' && /class="due"/.test(acctMenuHTML());
   openModal(`
     <header class="page-head">
       <button class="page-back" data-action="close-modal">${ICON.left}<span>${T('Zurück')}</span></button>
@@ -3767,16 +3769,27 @@ function profileMenu() {
     </header>
     <div class="menu">
       <div class="menu-head">${avatar(p, 'lg')}<div><p class="menu-name">${esc(p.name)}</p><p class="menu-sub">${p.pin ? T('Mit PIN geschützt') : T('Ohne PIN')}</p></div></div>
-      <div class="menu-group">
-        ${typeof friendsMenuHTML === 'function' ? friendsMenuHTML() : ''}
-        <button class="mitem" data-action="switch-profile">${T('Profil wechseln')}</button>
-        ${p.pin ? `<button class="mitem" data-action="lock-now">${T(stays(p.id) ? 'Abmelden (PIN wieder abfragen)' : 'Jetzt sperren')}</button>` : ''}
+      <div class="seg menu-tabs" role="tablist" aria-label="${T('Bereich')}">
+        <button type="button" role="tab" id="mt-settings" data-action="menu-tab" data-tab="settings" aria-controls="mp-settings" aria-selected="${tab === 'settings'}">${T('Einstellungen')}</button>
+        <button type="button" role="tab" id="mt-account" data-action="menu-tab" data-tab="account" aria-controls="mp-account" aria-selected="${tab === 'account'}">${T('Konto')}${due ? `<span class="tab-dot" aria-label="${T('Etwas ist nötig')}"></span>` : ''}</button>
       </div>
+      <div class="menu-pane" id="mp-settings" role="tabpanel" aria-labelledby="mt-settings"${tab === 'settings' ? '' : ' hidden'}>
+      <h3 class="menu-h">${T('Allgemein')}</h3>
       <div class="menu-group">
         <div class="mitem lang-row"><span id="theme-l">${T('Darstellung')}</span><div class="seg sm" role="group" aria-labelledby="theme-l">${[['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, t]) => `<button type="button" data-action="set-theme" data-theme="${k}" aria-pressed="${themeMode() === k}">${T(t)}</button>`).join('')}</div></div>
         <div class="mitem lang-row"><span id="maps-l">${T('Karten-App')}</span><select id="maps-app" class="hol-sel" aria-labelledby="maps-l" aria-describedby="maps-h">${MAPS_APPS.map(([k, t]) => `<option value="${k}" ${mapsPref() === k ? 'selected' : ''}>${k === 'auto' || k === 'apple' ? T(t) : t}</option>`).join('')}</select><small class="lang-hint" id="maps-h">${T('Öffnet Orte und Routen. Automatisch: Apple Karten auf Apple-Geräten, sonst Google Maps')}</small></div>
         <label class="mitem switch-row"><span>${T('Heute beim Öffnen zeigen')}<small class="msub">${T('Beim Start der App auf dem Handy, was heute noch ansteht')}</small></span><input type="checkbox" role="switch" class="switch" id="today-pop" ${todayPopOn(p) ? 'checked' : ''}></label>
         <div class="mitem lang-row"><span id="lang-l">Sprache / Language</span><div class="seg sm" role="group" aria-labelledby="lang-l">${['de', 'en'].map(l => `<button type="button" data-action="set-lang" data-lang="${l}" aria-pressed="${lang() === l}">${l === 'de' ? 'Deutsch' : 'English'}</button>`).join('')}</div></div>
+      </div>
+      <h3 class="menu-h">${T('Feiertage')}</h3>
+      ${holMenuHTML()}
+      </div>
+      <div class="menu-pane" id="mp-account" role="tabpanel" aria-labelledby="mt-account"${tab === 'account' ? '' : ' hidden'}>
+      <h3 class="menu-h">${T('Profil')}</h3>
+      <div class="menu-group">
+        ${typeof friendsMenuHTML === 'function' ? friendsMenuHTML() : ''}
+        <button class="mitem" data-action="switch-profile">${T('Profil wechseln')}</button>
+        ${p.pin ? `<button class="mitem" data-action="lock-now">${T(stays(p.id) ? 'Abmelden (PIN wieder abfragen)' : 'Jetzt sperren')}</button>` : ''}
       </div>
       <div class="menu-group">
         <button class="mitem" data-action="edit-profile">${T('Name und Farbe ändern')}</button>
@@ -3784,8 +3797,9 @@ function profileMenu() {
         ${p.pin && !hasAcct() ? `<button class="mitem" data-action="pin-remove">${T('PIN entfernen')}</button>` : ''}
         <label class="mitem switch-row${p.pin ? '' : ' off'}"><span>${T('Tagebuch nur mit PIN')}<small class="msub">${T(p.pin ? 'Einträge erst nach Eingabe deiner PIN zeigen. Gilt für dieses Gerät.' : 'Lege zuerst eine PIN fest.')}</small></span><input type="checkbox" role="switch" class="switch" id="diary-lock" ${diaryLockOn(p) ? 'checked' : ''} ${p.pin ? '' : 'disabled'}></label>
       </div>
-      ${holMenuHTML()}
+      ${typeof sbOn === 'function' && sbOn() ? `<h3 class="menu-h">${T('Konto')}</h3>` : ''}
       ${typeof acctMenuHTML === 'function' ? acctMenuHTML() : ''}
+      <h3 class="menu-h">${T('Sicherung und Daten')}</h3>
       <div class="menu-group">
         <button class="mitem" data-action="cloud"><span>${T(hasAcct() ? 'Extra-Kopie bei GitHub' : 'Online-Sicherung')}<small class="msub ${cloudState().error ? 'err' : ''}">${esc(T(cloudStatusText()))}</small></span>${!hasAcct() && (!cloudState().on || cloudState().warn) ? `<span class="due">${T('Empfohlen')}</span>` : ''}</button>
       </div>
@@ -3799,6 +3813,7 @@ function profileMenu() {
       <div class="menu-group">
         ${hasAcct() ? `<button class="mitem danger" data-action="acct-signout">${T('Von diesem Gerät abmelden')}</button>
         <button class="mitem danger" data-action="acct-delete">${T('Konto löschen')}</button>` : `<button class="mitem danger" data-action="delete-profile">${T('Profil löschen')}</button>`}
+      </div>
       </div>
       <a class="legal-link menu-legal" href="datenschutz.html">${T('Datenschutzerklärung')}</a>
     </div>`, { page: true, onClose: () => { if (!S.keepPageHist && history.state?.hk === 'page') { S.ignorePop = true; history.back(); } S.keepPageHist = false; } });
@@ -7317,7 +7332,12 @@ const actions = {
   'delete-media': el => deleteMedia(el.dataset.id),
   'rec-start': startRec,
   'rec-stop': stopRec,
-  'profile-menu': profileMenu,
+  'profile-menu': () => profileMenu(),
+  'menu-tab': el => {
+    S.menuTab = el.dataset.tab;
+    modalLayer.querySelectorAll('[data-action=menu-tab]').forEach(b => b.setAttribute('aria-selected', String(b === el)));
+    modalLayer.querySelectorAll('.menu-pane').forEach(x => { x.hidden = x.id !== `mp-${el.dataset.tab}`; });
+  },
   'switch-profile': async () => { closeModal(); await stopRec(); closeSheet(); if (typeof cloudFlush === 'function') cloudFlush(); S.profile = null; hideToast(); await loadProfiles(); S.screen = 'profiles'; render(); },
   'pin-forgot': forgotPin,
   'hide-hint': () => { store.set('hk.hintHidden', Date.now()); $('.install-hint')?.remove(); fitMapHeight(); },
