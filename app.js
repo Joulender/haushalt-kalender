@@ -6340,7 +6340,22 @@ function ltShow(ta) {
   const on = (hasChk(ta.value) || !!ta._edit) && document.activeElement !== ta;
   v.hidden = !on;
   ta.classList.toggle('lt-off', on);
-  if (on) v.innerHTML = liveHTML(ta.value, ta._hold, !!ta._edit) + `<button type="button" class="lt-add" data-live-add>${ICON.plus}<span>${T('Neuer Punkt')}</span></button>`;
+  if (on) v.innerHTML = liveHTML(ta.value, ta._hold, !!ta._edit) + `<div class="lt-foot"><button type="button" class="lt-add" data-live-add>${ICON.plus}<span>${T('Neuer Punkt')}</span></button>${/^☑ /m.test(ta.value) ? `<button type="button" class="lt-add lt-reset" data-live-reset><span>${T('Alle Haken zurücksetzen')}</span></button>` : ''}</div>`;
+}
+// Alle Haken einer Notiz auf einmal entfernen (z. B. Packliste oder Wocheneinkauf neu benutzen), mit Rückgängig
+function ltResetAll(ta) {
+  const before = ta.value;
+  if (!/^☑ /m.test(before)) return;
+  const apply = v => {
+    if (!ta.isConnected) return;
+    ta._hold = null;
+    ta.value = v;
+    fireInput(ta);
+    ta.dispatchEvent(new Event('lt-tick', { bubbles: true }));
+    ltShow(ta);
+  };
+  apply(before.replace(/^☑ /gm, LT.c0));
+  toast('Alle Haken zurückgesetzt', () => apply(before));
 }
 const ltLineOf = el => Number(el.closest('[data-line]').dataset.line);
 // Cursor in einen Listenpunkt setzen (am Ende oder am Anfang)
@@ -6566,6 +6581,7 @@ function ltLive(ta) {
       return;
     }
     if (ev.target.closest('[data-live-add]')) { ltAddItem(ta); return; }
+    if (ev.target.closest('[data-live-reset]')) { ltResetAll(ta); return; }
     if (ev.target.closest('.lt-ie')) return;
     const row = ev.target.closest('[data-line]') || [...v.querySelectorAll('[data-line]')].pop();
     if (row?.querySelector('.lt-ie')) { ltFocusLine(ta, ltLineOf(row)); return; }
