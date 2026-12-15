@@ -2355,3 +2355,17 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 .moved-actions a.btn { text-decoration: none; }
 .moved-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .welcome .moved-hint { margin: 4px 0 8px; text-align: left; width: 100%; }
+
+/* ================= Termin ansehen (hk-v56) ================= */
+.ev-view { display: grid; gap: 14px; margin-bottom: 18px; }
+.ev-head { display: flex; align-items: center; gap: 10px; }
+.ev-head .sw { width: 14px; height: 14px; border-radius: 50%; background: var(--c); flex: none; }
+.ev-head .m-title { margin: 0; overflow-wrap: anywhere; }
+.ev-facts { display: grid; gap: 12px; margin: 0; }
+.ev-facts > div { display: grid; grid-template-columns: 24px 1fr; gap: 12px; align-items: start; }
+.ev-facts dt svg { width: 22px; height: 22px; fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ev-facts dd { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.ev-facts .tag { margin-left: 4px; vertical-align: 1px; }
+.ev-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.ev-details { border-top: 1px solid var(--line); padding-top: 12px; }
+.ev-view a.btn { text-decoration: none; }

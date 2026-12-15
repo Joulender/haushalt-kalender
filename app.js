@@ -1022,7 +1022,7 @@ function agendaHTML() {
     const meta = [t ? fmtTime(t) : '', isRange(e) ? fmtSpan(e) : '', e.loc?.name || '', statusLabel(e)].filter(Boolean).join(' · ');
     return `<li class="ag-row ${statusClass(e)}" style="--c:${colorOf(n.color)}">
       ${checkBtn(e, `${esc(n.title)}: `)}
-      <button class="ag-main" data-action="ag-edit" data-id="${e.id}" aria-label="${T('{n} bearbeiten', { n: esc(n.title) + (t ? `, ${fmtTime(t)}` : '') })}">
+      <button class="ag-main" data-action="ag-edit" data-id="${e.id}" aria-label="${T(viewFirst(e) ? '{n} ansehen' : '{n} bearbeiten', { n: esc(n.title) + (t ? `, ${fmtTime(t)}` : '') })}">
         <i class="sw" aria-hidden="true"></i><span class="ag-name">${esc(n.title)}<small>${esc(meta)}</small></span>${detailsBadge(e)}<span class="ag-chev" aria-hidden="true">${ICON.right}</span>
       </button>
       ${joinBtn(n)}
@@ -1507,7 +1507,7 @@ function renderDayTasksInner(el) {
       const t = timeOf(e);
       return `<li class="drow ${statusClass(e)}" style="--c:${colorOf(n.color)}" data-row="${e.id}">
         ${checkBtn(e, `${esc(n.title)}: `)}
-        <button class="d-title" data-action="entry-edit" data-id="${e.id}" aria-label="${T('{n} bearbeiten', { n: esc(n.title) + (t ? `, ${fmtTime(t)}` : '') })}"><i class="sw"></i><span class="d-name">${t ? `<span class="d-time">${fmtTime(t)}</span>` : ''}${esc(n.title)}${isRange(e) ? `<small class="d-span">${fmtSpan(e)}, ${T('Tag {a} von {b}', { a: dayDiff(ds, e.date) + 1, b: spanDays(e) })}${n.pause ? T(' · Wiederholungen pausiert') : ''}</small>` : ''}${locLine(e.loc)}</span>${detailsBadge(e)}${repE(n, e) ? `<span class="rep-ic" title="${T('Wiederkehrend')}">${ICON_REPEAT}<span class="sr">${T('wiederkehrend')}</span></span>` : ''}</button>
+        <button class="d-title" data-action="entry-edit" data-id="${e.id}" aria-label="${T(viewFirst(e) ? '{n} ansehen' : '{n} bearbeiten', { n: esc(n.title) + (t ? `, ${fmtTime(t)}` : '') })}"><i class="sw"></i><span class="d-name">${t ? `<span class="d-time">${fmtTime(t)}</span>` : ''}${esc(n.title)}${isRange(e) ? `<small class="d-span">${fmtSpan(e)}, ${T('Tag {a} von {b}', { a: dayDiff(ds, e.date) + 1, b: spanDays(e) })}${n.pause ? T(' · Wiederholungen pausiert') : ''}</small>` : ''}${locLine(e.loc)}</span>${detailsBadge(e)}${repE(n, e) ? `<span class="rep-ic" title="${T('Wiederkehrend')}">${ICON_REPEAT}<span class="sr">${T('wiederkehrend')}</span></span>` : ''}</button>
         <span class="tag">${statusLabel(e)}</span>
         ${joinBtn(n)}
         ${e.virtual ? '' : locBtn(e, n.title)}
@@ -2698,6 +2698,35 @@ document.addEventListener('lt-tick', async ev => {
   // Stand beim Öffnen mitziehen, sonst gälte das Abhaken als ungespeicherte Änderung
   NP.snap = JSON.stringify(JSON.parse(NP.snap || '[]').map(([k, v]) => [k, k === 'ntext' ? ta.value : v]));
 });
+
+/* ---------- Termin ansehen ---------- */
+// Termine und Besondere Tage öffnen erst eine Ansicht (wie in Kalender-Apps), „Bearbeiten“ führt zur Notiz-Seite.
+// Aufgaben gehen weiter direkt zum Bearbeiten, weil man dort meist gleich etwas einträgt.
+const viewFirst = e => !!e && (isEventE(e) || isSpecialE(e));
+function entryViewHTML(e) {
+  const n = noteById(e.noteId), t = timeOf(e), r = repE(n, e) && ruleFor(n, e.date);
+  const when = isRange(e) ? `${fmtSpan(e)} · ${T('{n} Tage', { n: spanDays(e) })}` : fmtLong(e.date);
+  const tag = statusLabel(e);
+  return `<div class="ev-view" style="--c:${colorOf(n.color)}">
+    <div class="ev-head"><i class="sw" aria-hidden="true"></i><h2 class="m-title" id="ev-title">${esc(n.title)}</h2></div>
+    <dl class="ev-facts">
+      <div><dt>${ICON.cal}<span class="sr">${T('Datum')}</span></dt><dd>${esc(when)}${t ? `<br><b>${fmtTime(t)}</b>` : ''}${tag ? ` <span class="tag">${tag}</span>` : ''}</dd></div>
+      ${r ? `<div><dt>${ICON_REPEAT}<span class="sr">${T('Wiederkehrend')}</span></dt><dd>${esc(recurText(r))}${n.pause ? T(' · Wiederholungen pausiert') : ''}</dd></div>` : ''}
+      ${e.loc ? `<div><dt>${ICON.pin}<span class="sr">${T('Ort')}</span></dt><dd>${esc(e.loc.name)}<div class="ev-btns">${routeBtn(e.loc)}${mapsLink(e.loc, 'btn ghost sm')}</div></dd></div>` : ''}
+      ${n.link ? `<div><dt>${ICON.video}<span class="sr">${T('Online-Meeting')}</span></dt><dd><a class="btn soft sm" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${T('Beitreten')}</a></dd></div>` : ''}
+    </dl>
+    ${detailsPreview(e) ? `<section class="ev-details" aria-label="${T('Details')}">${detailsPreview(e)}</section>` : ''}
+  </div>
+  <div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button><button class="btn primary" data-action="entry-view-edit" data-id="${esc(e.id)}">${T('Bearbeiten')}</button></div>`;
+}
+function openEntry(id) {
+  const e = entryById(id);
+  if (viewFirst(e)) openEntryView(e); else openNotePage({ entryId: id });
+}
+function openEntryView(e) {
+  if (!e || !noteById(e.noteId)) return;
+  openModal(entryViewHTML(e), { label: 'ev-title' });
+}
 
 function openNotePage({ noteId = null, entryId = null, date = null, type = null, time = null, tpl = null } = {}) {
   flushDetails();
@@ -6705,7 +6734,7 @@ const actions = {
     const hit = ev?.target.closest?.('[data-eid]');
     // Am Desktop gehört der zweite Klick eines Doppelklicks zum Anlegen (siehe dblclick), nicht zum Öffnen des Tages
     if (!hit && ev?.detail > 1 && WIDE.matches) return;
-    if (hit && (S.calMode === 'week' || sideSheet() || (ds === calSel() && S.calPicked))) { openNotePage({ entryId: hit.dataset.eid }); return; }
+    if (hit && (S.calMode === 'week' || sideSheet() || (ds === calSel() && S.calPicked))) { openEntry(hit.dataset.eid); return; }
     // Erster Tipp wählt den Tag (auch heute), ein zweiter Tipp auf denselben Tag öffnet ihn
     if (ds === calSel() && S.calPicked) { openDay(ds); return; }
     // Desktop: der Tag steht als Fenster daneben, ein Klick zeigt dort gleich den neuen Tag
@@ -6716,7 +6745,7 @@ const actions = {
     document.querySelector(`#cal-body [data-date="${ds}"]`)?.focus({ preventScroll: true });
   },
   'ag-open': el => openDay(calSel(), false, el.dataset.t),
-  'ag-edit': el => openNotePage({ entryId: el.dataset.id }),
+  'ag-edit': el => openEntry(el.dataset.id),
   'fab-diary': async () => {
     if (!(await unlockDiary())) return;
     await diaryGo(todayIso());
@@ -6881,7 +6910,8 @@ const actions = {
     const h = Number(el.dataset.h);
     openNotePage({ date: S.selected, type: 'event', time: { from: `${pad(h)}:00`, to: h < 23 ? `${pad(h + 1)}:00` : '23:59' } });
   },
-  'entry-edit': el => openNotePage({ entryId: el.dataset.id }),
+  'entry-edit': el => openEntry(el.dataset.id),
+  'entry-view-edit': el => { const id = el.dataset.id; closeModal(); openNotePage({ entryId: id }); },
   'entry-time-clear': el => setEntryTime(el.dataset.id, null),
   // Tag: vorhandene Notiz mit einem Tipp eintragen (heute/früher erledigt, in der Zukunft geplant), ohne Uhrzeit
   'day-quick': el => onceAdding(async () => {
