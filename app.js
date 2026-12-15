@@ -336,6 +336,7 @@ function recurText(r) {
 }
 
 const ICON_FILTER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z"/></svg>';
+const ICON_BELL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>';
 const ICON_REPEAT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3.5 20 6.5l-3 3"/><path d="M4 12v-1.5a4 4 0 0 1 4-4h12M7 20.5l-3-3 3-3"/><path d="M20 12v1.5a4 4 0 0 1-4 4H4"/></svg>';
 
 const ICON = {
@@ -2156,6 +2157,7 @@ function refreshAll() {
   renderView();
   renderDayTasks();
   renderNotePage();
+  if (typeof remindSoon === 'function') remindSoon();
 }
 
 const busyEntries = new Set();
@@ -2415,7 +2417,7 @@ function typeSeg(type, fresh = false) {
   return `${fresh ? `<p class="type-line"><button type="button" class="btn ghost sm" data-action="np-type-open">${T('Art ändern')}</button></p>` : ''}<fieldset class="field type-seg"><legend>${T('Art')}</legend><div class="seg sm">${TYPES.map(k => `<label><input type="radio" name="ntype" value="${k}" ${k === type ? 'checked' : ''}><span>${T(TYPE_NAME[k])}</span></label>`).join('')}</div></fieldset>`;
 }
 
-function noteForm(n, { pause = true, below = '', type = null, when = '' } = {}) {
+function noteForm(n, { pause = true, below = '', type = null, when = '', remind = '' } = {}) {
   const sel = n?.color || nextColor();
   const ty = type || typeOf(n);
   // Termine: Wiederholung zugeklappt; sonst offen
@@ -2451,7 +2453,7 @@ function noteForm(n, { pause = true, below = '', type = null, when = '' } = {}) 
     ${when}
     ${n ? '' : typeSeg(ty, true)}
     ${firstDate}
-    ${ty === 'event' ? recurBox : ''}
+    ${ty === 'event' ? recurBox + remind : ''}
     ${n ? typeSeg(ty, false) : ''}
     ${below}
     <div class="field only-event link-field"><label for="np-link">${T('Online-Meeting (optional)')}</label><div class="link-row"><input id="np-link" name="nlink" type="url" inputmode="url" autocomplete="off" maxlength="500" value="${esc(n?.link || '')}" placeholder="${esc(T('Link, z. B. von Teams oder BigBlueButton'))}"${n?.shared ? ' readonly' : ''}>${n?.link ? `<a class="btn soft sm" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${ICON.video}${T('Beitreten')}</a>` : ''}</div><small class="help">${T(n?.shared ? 'Den Link legt fest, wer den Termin geteilt hat.' : 'Wird beim Teilen mitgeschickt.')}</small></div>
@@ -2460,7 +2462,7 @@ function noteForm(n, { pause = true, below = '', type = null, when = '' } = {}) 
     ${n?.recur && n.recur.freq !== 'yearly' && typeOf(n) !== 'special' ? `<p class="help only-special warn-help">${T('Achtung: Die Wiederholung „{r}“ wird ab heute zu „Jedes Jahr“.', { r: esc(recurText(n.recur)) })}</p>` : ''}
     <label class="field only-special"><span>${T('Geburtsjahr (optional)')}</span><input name="born" type="number" inputmode="numeric" min="1900" max="${thisYear}" value="${n?.born || ''}" placeholder="${T('z. B. 1949')}"><small class="help">${T('Dann steht im Kalender, wie alt jemand wird.')}</small></label>
     <fieldset class="field"><legend>${T('Farbe')}</legend>${swatches(sel)}</fieldset>
-    ${ty === 'event' ? '' : recurBox}
+    ${ty === 'event' ? '' : recurBox + remind}
     ${pause ? `<label class="check-row pause-row no-special${n ? '' : ' k-range-only'}"><input type="checkbox" name="pause" ${n?.pause ? 'checked' : ''}${n ? ' data-touched="1"' : ''}><span><b>${T('Andere Aufgaben in dieser Zeit aussetzen')}</b><small>${T('Für Urlaub und Reisen: Während des Zeitraums erscheinen wiederkehrende Aufgaben nicht und gelten nicht als verpasst.')}</small></span></label>` : ''}`;
 }
 
@@ -3029,8 +3031,9 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
       <section class="np-sec" aria-labelledby="np-n-h">
         <h3 id="np-n-h" class="np-h${n ? '' : ' sr'}">${T(n ? TYPE_NAME[typeOf(n)] : `Neu: ${TYPE_NAME[NP.type]}`)}</h3>
         <form id="np-form" class="np-card np-form${slim ? ' slim' : ''}${(n ? n.tpl || n.text : NP.tpl) ? ' tpl-text' : ''}" data-submit="np-save" novalidate data-id="${n?.id || ''}"${n?.recur ? ' data-rep="1"' : ''}>
-          <fieldset class="np-fs"${ro ? ' disabled' : ''}>${noteForm(n, { pause: !n || n.pause || es.some(isRange), below: npMetaRow(n, e), type: n ? null : NP.type, when: npWhenHTML(e, n) })}</fieldset>
+          <fieldset class="np-fs"${ro ? ' disabled' : ''}>${noteForm(n, { pause: !n || n.pause || es.some(isRange), below: npMetaRow(n, e), type: n ? null : NP.type, when: npWhenHTML(e, n), remind: ro || slim ? '' : remindField(n) })}</fieldset>
           ${ro ? `<p class="help">${T('Diesen Eintrag kann nur {n} ändern.', { n: esc(n.shared.owner || '') })}</p>` : ''}
+          ${ro && !slim ? remindField(n) : ''}
         </form>
       </section>
       ${e ? npEntryHTML(e, n) : ''}
@@ -3231,6 +3234,8 @@ async function saveNotePageNow(f) {
       if (first && newRt) { first.rtime = newRt; await DB.put('entries', first); }
     }
     if (first && pendingLoc) { first.loc = pendingLoc; first.locAt = Date.now(); await DB.put('entries', first); }
+    const rm = $('.remind-sel', pageLayer)?.value;
+    if (rm && newType !== 'note') setRemind(n.id, Number(rm));
     // Wie bei Apple und Google: nach dem Anlegen zurück, wo man herkam. „Öffnen“ in der Meldung führt zum neuen Eintrag.
     const open = { noteId: n.id, entryId: first?.id || null };
     await closeNotePage({ ask: false });
@@ -3330,6 +3335,122 @@ async function saveNotePageNow(f) {
   toast(T(msg));
 }
 
+/* ---------- Erinnerungen ---------- */
+// Pro Profil und Gerät (wie ein Wecker): Freunde und Gruppen sehen sie nicht, der Server auch nicht.
+// Die App zeigt sie, solange sie offen ist oder im Hintergrund läuft. Verpasste kommen beim nächsten Öffnen nach.
+const REMIND_OPTS = [[0, 'Zur Startzeit'], [5, '5 Minuten vorher'], [15, '15 Minuten vorher'], [30, '30 Minuten vorher'], [60, '1 Stunde vorher'], [120, '2 Stunden vorher'], [1440, '1 Tag vorher'], [2880, '2 Tage vorher'], [10080, '1 Woche vorher']];
+const remindKey = () => `hk.remind.${S.profile?.id}`;
+const remindMap = () => (S.profile ? store.get(remindKey(), {}) || {} : {});
+const remindOf = n => (n && Number.isInteger(remindMap()[n.id]) ? remindMap()[n.id] : null);
+const notifyOk = () => 'Notification' in window && Notification.permission === 'granted';
+function remindHelp() {
+  if (isIOS() && !isStandalone()) return T('Auf dem iPhone kommen Erinnerungen nur, wenn die App zum Home-Bildschirm hinzugefügt ist (Teilen → „Zum Home-Bildschirm“).');
+  if (!('Notification' in window)) return T('Dieser Browser kann keine Mitteilungen zeigen. Die Erinnerung erscheint dann in der App.');
+  if (Notification.permission === 'denied') return T('Mitteilungen sind für diese App ausgeschaltet. Die Erinnerung erscheint dann nur in der App. Erlauben kannst du sie in den Einstellungen des Browsers.');
+  return T('Gilt für dich auf diesem Gerät. Ganztägige Termine erinnern um 9:00.');
+}
+function remindField(n) {
+  const cur = remindOf(n);
+  return `<div class="field remind-field no-note"><label for="np-remind">${ICON_BELL}${T('Erinnerung')}</label>
+    <select id="np-remind" class="remind-sel"${n ? ` data-id="${n.id}"` : ''}>
+      <option value=""${cur === null ? ' selected' : ''}>${T('Keine')}</option>
+      ${REMIND_OPTS.map(([m, t]) => `<option value="${m}"${cur === m ? ' selected' : ''}>${T(t)}</option>`).join('')}
+    </select>
+    <small class="help remind-help">${esc(remindHelp())}</small></div>`;
+}
+async function setRemind(noteId, min) {
+  const m = remindMap();
+  if (Number.isInteger(min)) m[noteId] = min; else delete m[noteId];
+  store.set(remindKey(), m);
+  if (Number.isInteger(min) && 'Notification' in window && Notification.permission === 'default') {
+    try { await Notification.requestPermission(); } catch { /* ältere Browser */ }
+  }
+  const h = $('.remind-help', pageLayer);
+  if (h) h.textContent = remindHelp();
+  remindSoon();
+}
+document.addEventListener('change', ev => {
+  const s = ev.target.closest?.('.remind-sel[data-id]');
+  if (s) setRemind(s.dataset.id, s.value === '' ? null : Number(s.value));
+});
+
+// Wann erinnert wird: Uhrzeit minus Vorlauf; ohne Uhrzeit um 9:00 am Tag (oder so viele Tage vorher)
+function remindAt(x, min) {
+  const t = timeOf(x) || rtimeOf(x);
+  const d = parse(x.date);
+  if (t) {
+    const st = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(t.from.slice(0, 2)), Number(t.from.slice(3))).getTime();
+    return { at: st - min * 60000, until: st + 30 * 60000, t };
+  }
+  return { at: new Date(d.getFullYear(), d.getMonth(), d.getDate() - Math.floor(min / 1440), 9, 0).getTime(), until: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59).getTime(), t: null };
+}
+// Was in den nächsten Tagen ansteht und eine Erinnerung hat
+function remindList(now = Date.now()) {
+  const m = remindMap(), out = [];
+  if (!Object.keys(m).length) return out;
+  const today = parse(todayIso());
+  for (let i = -1; i <= 8; i++) {
+    const ds = iso(addDays(today, i));
+    for (const x of entriesForDay(ds)) {
+      if (x.date !== ds || !Number.isInteger(m[x.noteId]) || x.status === 'done') continue;
+      const n = noteById(x.noteId);
+      if (!n || typeOf(n) === 'note') continue;
+      const r = remindAt(x, m[x.noteId]);
+      if (r.until < now) continue;
+      out.push({ ...r, x, n, key: `${x.noteId}|${ds}|${r.t?.from || ''}|${m[x.noteId]}` });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+const remindDoneKey = () => `hk.remindDone.${S.profile?.id}`;
+let remindT = null;
+function remindSoon() {
+  clearTimeout(remindT);
+  if (!S.profile || S.screen !== 'app') return;
+  const now = Date.now();
+  const done = store.get(remindDoneKey(), {}) || {};
+  const list = remindList(now);
+  for (const r of list) if (r.at <= now && !done[r.key]) { done[r.key] = now; remindFire(r); }
+  // Gemerktes nach 10 Tagen vergessen
+  for (const k of Object.keys(done)) if (now - done[k] > 10 * 86400000) delete done[k];
+  store.set(remindDoneKey(), done);
+  const next = list.find(r => r.at > now);
+  // Höchstens eine Stunde warten (Mitternacht, neue Termine von anderen Geräten)
+  remindT = setTimeout(remindSoon, Math.min(next ? next.at - now + 500 : 3600000, 3600000));
+}
+function remindWhen(r) {
+  const ds = r.x.date, today = todayIso();
+  const day = ds === today ? T('Heute') : ds === iso(addDays(new Date(), 1)) ? T('Morgen') : fmtDayShort(ds);
+  return r.t ? `${day}, ${fmtTime(r.t)}` : `${day}, ${T('ganztägig')}`;
+}
+async function remindFire(r) {
+  const title = r.n.title, body = remindWhen(r);
+  const data = { pid: S.profile.id, noteId: r.n.id, eid: r.x.id, date: r.x.date };
+  if (notifyOk()) {
+    try {
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      const opt = { body, tag: r.key, data, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' };
+      if (reg) await reg.showNotification(title, opt); else new Notification(title, opt);
+    } catch { /* dann nur in der App */ }
+  }
+  if (!document.hidden) toastAct(`${title} · ${body}`, 'Öffnen', () => openNotePage({ noteId: r.n.id, entryId: r.x.id }));
+}
+// Tipp auf die Mitteilung: Eintrag öffnen (die App war offen oder wird mit ?open= gestartet)
+function remindOpen(d) {
+  if (!d || !S.profile || d.pid !== S.profile.id || S.screen !== 'app' || !noteById(d.noteId)) return;
+  if (NP) closeNotePage({ ask: true }).then(() => openNotePage({ noteId: d.noteId, entryId: d.eid }));
+  else openNotePage({ noteId: d.noteId, entryId: d.eid });
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', ev => { if (ev.data?.type === 'hk-open') remindOpen(ev.data); });
+function remindFromUrl() {
+  const q = new URLSearchParams(location.search);
+  if (!q.get('open')) return;
+  const d = { pid: q.get('p'), noteId: q.get('open'), eid: q.get('e') };
+  history.replaceState(history.state, '', location.pathname);
+  remindOpen(d);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) remindSoon(); });
+
 /* ---------- Profile ---------- */
 
 function profileForm(p, { noPin = false } = {}) {
@@ -3405,6 +3526,8 @@ async function enterProfile(p) {
   // Einmal pro App-Start: was heute noch ansteht (nach PIN erst nach dem Entsperren)
   if (!todayPopDone.has(p.id)) { todayPopDone.add(p.id); setTimeout(() => todayPopup(), 350); }
   setTimeout(npDraftRestore, 300);
+  remindSoon();
+  setTimeout(remindFromUrl, 400);
 }
 
 /* ---------- Beim Start: was heute noch ansteht ---------- */
