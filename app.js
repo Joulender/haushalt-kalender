@@ -1611,7 +1611,7 @@ function renderDayPlan() {
           const n = noteById(it.e.noteId);
           const h = Math.max(((it.b - it.a) / 60) * HOUR_PX - 2, 20);
           // Spät am Abend (z. B. 23:45) nicht unten aus dem Raster ragen
-          return `<button class="dp-ev ${statusClass(it.e)}${h < 30 ? ' short' : ''}" data-action="plan-open" data-id="${it.e.id}" data-from="${it.t.from}" style="--c:${colorOf(n.color)};top:${Math.min((it.a / 60) * HOUR_PX + 1, 24 * HOUR_PX - h - 1)}px;height:${h}px;left:calc(52px + (100% - 56px) * ${it.col} / ${it.n});width:calc((100% - 56px) / ${it.n} - 3px)" aria-label="${esc(n.title)}, ${fmtTime(it.t)}, ${statusLabel(it.e)}. ${T('Bearbeiten')}"><b>${esc(n.title)}${detailsBadge(it.e)}</b><small>${fmtTime(it.t)}</small></button>`;
+          return `<button class="dp-ev ${statusClass(it.e)}${h < 30 ? ' short' : ''}" data-action="plan-open" data-id="${it.e.id}" data-from="${it.t.from}" style="--c:${colorOf(n.color)};top:${Math.min((it.a / 60) * HOUR_PX + 1, 24 * HOUR_PX - h - 1)}px;height:${h}px;left:calc(52px + (100% - 56px) * ${it.col} / ${it.n});width:calc((100% - 56px) / ${it.n} - 3px)" aria-label="${esc([n.title, fmtTime(it.t), statusLabel(it.e)].filter(Boolean).join(', '))}. ${T('Bearbeiten')}"><b>${esc(n.title)}${detailsBadge(it.e)}</b><small>${fmtTime(it.t)}</small></button>`;
         }).join('')}
       </div>
     </div>
@@ -2764,10 +2764,10 @@ async function closeNotePage({ ask = true, fromPop = false } = {}) {
     if (fromPop) { history.pushState({ hk: 'page' }, ''); fromPop = false; }
     NP.closing = true;
     const before = npUndoSnap(NP.noteId);
-    NP.ok = false;
+    NP.ok = false; NP.same = false;
     try { await saveNotePage(npForm()); } finally { if (NP) NP.closing = false; }
     if (!NP) return;
-    if (NP.ok) { undo = before; ask = false; }
+    if (NP.ok) { undo = NP.same ? null : before; ask = false; }
     else {
       // Nicht gespeichert (Fehler steht auf der Seite, oder die Rückfrage wurde abgebrochen): nicht festhalten, sondern fragen
       NP.closing = true;
@@ -2989,7 +2989,7 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
   }
   // Termin und Besonderer Tag brauchen ein Datum: heute, wenn keins vorgegeben ist. Ein Termin startet zur nächsten vollen Stunde.
   if (!n && !NP.date && (NP.type === 'event' || NP.type === 'special')) f.date.value = todayIso();
-  if (!n && NP.type === 'event') { const h = NP.time || nextHour(); f.efrom.value = h.from; f.eto.value = NP.time?.to || ''; f.querySelector('[name=status][value=planned]').checked = true; }
+  if (!n && NP.type === 'event') { const h = NP.time || nextHour(); f.efrom.value = h.from; f.eto.value = NP.time ? (NP.time.to || '') : h.to; f.querySelector('[name=status][value=planned]').checked = true; }
   if (!n && f.date.value && f.rstart) f.rstart.value = f.date.value;
   // Aus einer Vorlage: Name, Farbe, Zeitraum, Aussetzen und Text sind schon ausgefüllt
   const tp = !n && NP.tpl ? tplById(NP.tpl) : null;
@@ -3129,7 +3129,7 @@ async function saveNotePageNow(f) {
   const vDate = vFut && isDay(newDate) && newDate !== e.date;
   const vTime = vFut && timeChanged;
   if (vDate && S.entries.some(x => x.noteId === e.noteId && x.date === newDate)) return fail('An diesem Tag ist dieser Eintrag schon eingetragen.', '[name=edate]');
-  if (!noteChanged && !timeChanged && !dateChanged && !vDate) { NP.ok = true; if (!NP.closing) toast(T('Nichts geändert')); return; }
+  if (!noteChanged && !timeChanged && !dateChanged && !vDate) { NP.ok = true; NP.same = true; if (!NP.closing) toast(T('Nichts geändert')); return; }
   let scope = null;
   if (vDate || vTime) {
     if (noteRO) return fail('Diesen Eintrag kann nur {n} ändern.'.replace('{n}', n.shared?.owner || ''));
@@ -5683,7 +5683,7 @@ function weekGridHTML(days, byDate, label) {
       return r ? barChip(r, ds, { rowStart: col === 0, col }) : '<span class="chip gap" aria-hidden="true"></span>';
     }).join('');
     const untimed = list.filter(e => !isRange(e) && !timeOf(e)).sort((a, b) => specialFirst(a, b) || isOverdue(b) - isOverdue(a));
-    return `<div class="wg-allc${ds === calSel() ? ' sel' : ''}" data-action="cal-sel" data-date="${ds}"><span class="chips">${calHols(ds).map(holChip).join('')}${bars}${untimed.map(e => chip(e)).join('')}</span></div>`;
+    return `<div class="wg-allc${ds === calSel() ? ' sel' : ''}" data-action="cal-sel" data-date="${ds}"><span class="chips">${bars}${calHols(ds).map(holChip).join('')}${untimed.map(e => chip(e)).join('')}</span></div>`;
   }).join('');
   const cols = days.map(d => {
     const ds = iso(d), list = (byDate.get(ds) || []).filter(e => !isRange(e) && timeOf(e));

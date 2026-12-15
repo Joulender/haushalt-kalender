@@ -2027,9 +2027,10 @@ body:has(#modal-layer:not([hidden])) #toast { bottom: auto; top: calc(var(--safe
 .wg-day.today .wn { background: var(--accent-fill); color: var(--accent-ink); }
 .wg-all { border-bottom: 1px solid var(--line-strong); min-height: 34px; }
 .wg-all .wg-gut { align-self: center; padding-top: 0; }
-.wg-allc { border-left: 1px solid var(--line); padding: 4px; min-width: 0; cursor: default; }
+.wg-allc { --pad: 4px; border-left: 1px solid var(--line); padding: 4px; min-width: 0; cursor: default; }
 .wg-allc .chips { display: flex; flex-direction: column; gap: 3px; }
 .wg-allc .chip { max-width: 100%; }
+.wg-allc .chip.bar { max-width: none; }
 .wg-allc.sel, .wg-col.sel { background-color: color-mix(in srgb, var(--accent-soft) 30%, transparent); }
 .wg-scroll { overflow-y: auto; overscroll-behavior: contain; height: clamp(320px, calc(100dvh - 330px), 900px); }
 .wg-body { position: relative; height: calc(24 * var(--hpx)); }
