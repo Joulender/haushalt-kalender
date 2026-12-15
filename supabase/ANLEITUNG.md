@@ -56,11 +56,23 @@ Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: *
 | Datei | Wofür |
 |---|---|
 | `supabase/migrations/2026-12-15_gruppen_e2e.sql` | Ende-zu-Ende-Verschlüsselung für Gruppen (ab hk-v64). Ohne sie läuft die App wie bisher, nur der Schalter „Ende-zu-Ende verschlüsseln“ erscheint nicht. |
-| `supabase/migrations/2026-12-15_indizes_und_rechte.sql` | 9 fehlende Indizes (schneller bei vielen Gruppen und Einträgen) und `g_files_gone` nur noch für Gruppenmitglieder. **Nach** der Gruppen-E2E-Datei einspielen. |
+| `supabase/migrations/2026-12-15b_gruppen_verlauf.sql` | Pro Mitglied einstellbar, ob es ältere Beiträge sieht (ab hk-v69). Nach der Migration darüber einspielen. Ohne sie sehen neue Mitglieder wie bisher alles. |
+| `supabase/migrations/2026-12-15c_indizes_und_rechte.sql` | 9 fehlende Indizes (schneller bei vielen Gruppen und Einträgen) und `g_files_gone` nur noch für Gruppenmitglieder. **Nach** der Gruppen-E2E-Datei einspielen. |
+| `supabase/migrations/2026-12-15d_geraete.sql` | Übersicht „Angemeldete Geräte“ mit Abmelden einzelner Geräte (ab hk-v71). Nach den Dateien darüber einspielen. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
+
+Reihenfolge: genau wie in der Tabelle (die Buchstaben b, c, d im Dateinamen).
 
 ## Server-Funktion `account`: erlaubte Adressen
 
 Die Funktion antwortet Browsern nur noch, wenn die App von `https://joulender.github.io` (oder zum Testen von `localhost`) kommt. Zieht die App auf eine eigene Domain um, in **Edge Functions → Secrets** das Secret `ALLOWED_ORIGINS` anlegen, z. B. `https://nestplan.de,https://www.nestplan.de`, und die Funktion neu bereitstellen.
+
+## Server-Funktion `ics`: Kalender-Abos
+
+Für „Kalender abonnieren“ (ab hk-v71) holt die Funktion `supabase/functions/ics` den Kalender-Link ab, weil die App selbst aus Sicherheitsgründen keine fremden Server abfragt. Bereitstellen wie `account` (**Edge Functions → Deploy new function**, Name `ics`, Inhalt von `index.ts`). Sie braucht keine eigenen Secrets (`ALLOWED_ORIGINS` gilt auch hier), speichert nichts und nimmt nur Anfragen angemeldeter Konten an: nur `https`, keine IP-Adressen oder internen Namen, höchstens 3 MB, 10 Sekunden, 3 Weiterleitungen.
+
+## Echtzeit-Abgleich
+
+Ab hk-v71 nutzt die App Supabase Realtime (Broadcast), nur für ein inhaltsloses „Klopfzeichen“: Ändert ein anderes Gerät oder ein Gruppenmitglied etwas, gleicht die App sofort ab statt beim nächsten Öffnen. Dafür muss nichts eingerichtet werden; Realtime ist im Gratis-Plan enthalten; ein Haushalt braucht davon nur einen winzigen Teil. Ist Realtime aus, läuft alles wie bisher.
 
 ## Automatische Tests
 
