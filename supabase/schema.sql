@@ -725,6 +725,8 @@ end $$;
 create or replace function public.g_files_gone(p_group uuid, p_paths text[]) returns void
 language sql security definer set search_path = public as $$
   delete from group_files f where f.group_id = p_group and f.path = any(p_paths)
+    -- Nur wer zur Gruppe gehört oder gehört hat (auch nach Verlassen oder Löschen der Gruppe), nicht Fremde
+    and exists (select 1 from group_members m where m.group_id = p_group and m.user_id = me())
     and not exists (select 1 from storage.objects o where o.bucket_id = 'gmedia' and o.name = f.path)
     and (f.post_id is null or exists (select 1 from groups g where g.id = p_group and g.deleted) or not exists (select 1 from group_posts p where p.id = f.post_id and not p.deleted))
 $$;
@@ -1228,6 +1230,72 @@ end $$;
 
 revoke execute on function public.dk_put(uuid, jsonb), public.dk_drop(uuid), public.g_keys(uuid), public.g_key_put(uuid, int, boolean, uuid, jsonb) from public, anon;
 grant execute on function public.dk_put(uuid, jsonb), public.dk_drop(uuid), public.g_keys(uuid), public.g_key_put(uuid, int, boolean, uuid, jsonb) to authenticated;
+
+/* ---------- Indizes auf Fremdschlüsseln (2026-12-15) ---------- */
+-- Ändert keine Daten und lässt sich jederzeit mit DROP INDEX zurücknehmen.
+create index if not exists blocks_blocked on public.blocks (blocked);
+create index if not exists group_files_author on public.group_files (author);
+create index if not exists group_pages_author on public.group_pages (author);
+create index if not exists group_pages_edited_by on public.group_pages (edited_by);
+create index if not exists group_posts_author on public.group_posts (author);
+create index if not exists group_reactions_user on public.group_reactions (user_id);
+create index if not exists groups_owner on public.groups (owner);
+create index if not exists shares_owner on public.shares (owner);
+create index if not exists group_keys_user on public.group_keys (user_id);
+
+/* ---------- Angemeldete Geräte (hk-v68) ---------- */
+create table if not exists public.devices (
+  user_id uuid not null references public.accounts (id) on delete cascade,
+  device_id uuid not null,
+  gk_device uuid,
+  label text not null default '',
+  created_at timestamptz not null default now(),
+  seen_at timestamptz not null default now(),
+  revoked boolean not null default false,
+  primary key (user_id, device_id)
+);
+alter table public.devices enable row level security;
+revoke all on public.devices from anon, authenticated;
+
+-- Gerät meldet sich (höchstens einmal pro Stunde). Wurde es abgemeldet, erfährt es das hier und meldet sich selbst ab.
+create or replace function public.dev_seen(p_device uuid, p_label text, p_gk uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := me(); r boolean;
+begin
+  if p_device is null then return jsonb_build_object('error', 'bad'); end if;
+  insert into devices (user_id, device_id, gk_device, label) values (uid, p_device, p_gk, left(coalesce(p_label, ''), 60))
+    on conflict (user_id, device_id) do update set seen_at = now(),
+      label = case when devices.revoked then devices.label else excluded.label end,
+      gk_device = coalesce(excluded.gk_device, devices.gk_device)
+    returning revoked into r;
+  if r then delete from devices where user_id = uid and device_id = p_device; end if;
+  -- Höchstens 20 Geräte pro Konto: die am längsten nicht gesehenen fallen aus der Liste
+  delete from devices where user_id = uid and device_id in (select device_id from devices where user_id = uid order by seen_at desc offset 20);
+  return jsonb_build_object('ok', true, 'revoked', coalesce(r, false));
+end $$;
+
+create or replace function public.dev_list() returns jsonb
+language sql security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', device_id, 'label', label, 'created_at', created_at, 'seen_at', seen_at) order by seen_at desc), '[]'::jsonb)
+  from devices where user_id = me() and not revoked
+$$;
+
+-- Ein anderes Gerät abmelden: Es meldet sich beim nächsten Kontakt selbst ab. Seine Gruppenschlüssel werden sofort gelöscht.
+create or replace function public.dev_revoke(p_device uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := me(); gk uuid;
+begin
+  update devices set revoked = true where user_id = uid and device_id = p_device returning gk_device into gk;
+  if not found then return jsonb_build_object('error', 'gone'); end if;
+  if gk is not null then
+    delete from group_keys where user_id = uid and device_id = gk;
+    delete from device_keys where user_id = uid and device_id = gk;
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+revoke execute on function public.dev_seen(uuid, text, uuid), public.dev_list(), public.dev_revoke(uuid) from public, anon;
+grant execute on function public.dev_seen(uuid, text, uuid), public.dev_list(), public.dev_revoke(uuid) to authenticated;
 
 -- Ältere Beiträge für ein Mitglied an oder aus (nur der Ersteller). Aus bei jemandem, der schon dabei ist: ältere Beiträge
 -- kommen nicht mehr an; Schlüssel, die das Gerät schon hat, lassen sich nicht zurückholen.

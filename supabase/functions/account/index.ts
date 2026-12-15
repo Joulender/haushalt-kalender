@@ -11,12 +11,24 @@ const URL_ = () => env('SUPABASE_URL');
 const ANON = () => env('SUPABASE_ANON_KEY');
 const SERVICE = () => env('SUPABASE_SERVICE_ROLE_KEY');
 
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+// Nur die eigene App darf diese Funktion aus dem Browser aufrufen. Weitere Adressen (z. B. eine eigene Domain)
+// lassen sich ohne Code-Änderung über das Secret ALLOWED_ORIGINS ergänzen (durch Komma getrennt).
+// localhost bleibt für Tests erlaubt; fremde Webseiten bekommen keine CORS-Freigabe.
+const ORIGINS = () => [
+  'https://joulender.github.io',
+  ...env('ALLOWED_ORIGINS').split(',').map(s => s.trim()).filter(Boolean),
+];
+const originOk = (o: string) => ORIGINS().includes(o) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o);
+const corsFor = (req: Request) => {
+  const o = req.headers.get('origin') || '';
+  return {
+    'Access-Control-Allow-Origin': originOk(o) ? o : ORIGINS()[0],
+    'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Vary': 'Origin',
+  };
 };
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
+const reply = (cors: Record<string, string>) => (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 
 const AUTO = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const autoHandle = () => {
@@ -228,6 +240,8 @@ async function changePin(req: Request, b: any) {
 }
 
 export async function handle(req: Request): Promise<Response> {
+  const CORS = corsFor(req);
+  const json = reply(CORS);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'method' }, 405);
   let b: any;

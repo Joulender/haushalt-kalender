@@ -1133,12 +1133,15 @@ const contactsKey = pid => `hk.contacts.${pid}`;
 
 // details: nur wenn die einladende Person „Details teilen“ eingeschaltet hat, sonst null
 // Art und Geburtsjahr bestimmt nur, wem die Notiz gehört (deshalb nicht in EDIT_FIELDS)
-const SHARED_FIELDS = { entry: ['title', 'date', 'end', 'time', 'loc', 'details', 'type', 'born', 'link'], series: ['title', 'recur', 'recurPast', 'pause', 'type', 'born', 'text', 'link'] };
+const SHARED_FIELDS = { entry: ['title', 'date', 'end', 'time', 'loc', 'details', 'type', 'born', 'link', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'type', 'born', 'text', 'link', 'who'] };
 // Mitändern dürfen bei einem einzelnen Termin Datum, Uhrzeit und Ort; den Namen ändert nur, wem die Notiz gehört
-const EDIT_FIELDS = { entry: ['date', 'end', 'time', 'loc', 'details'], series: ['title', 'recur', 'recurPast', 'pause', 'text'] };
+// „Wer ist dran?“ dürfen alle mit Bearbeiten-Recht ändern
+const EDIT_FIELDS = { entry: ['date', 'end', 'time', 'loc', 'details', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'text', 'who'] };
 // Übersprungene Tage einer Serie bleiben persönlich
 const noSkips = r => (r ? (({ skips, ...rest }) => rest)(r) : null);
 const eq = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// Zuständige Person beim Teilen: „ich“ ohne Konto lässt sich nicht teilen (wäre bei den anderen jemand anderes)
+const shareWho = w => { const v = typeof validWho === 'function' ? validWho(w) : null; return v && !v.me ? v : null; };
 
 const copyNoteId = (sid, pid) => `${sid}:${pid}`;
 const copyEntryId = (sid, pid) => `${sid}:${pid}:e`;
@@ -1158,7 +1161,7 @@ function shareTarget(pid, sid, kind, notes, entries) {
 function shareData(kind, t) {
   if (!t?.note || (kind === 'entry' && !t.entry)) return null;
   // Art und Geburtsjahr reisen mit, damit ein geteilter Geburtstag auch bei den anderen ein besonderer Tag ist
-  const meta = { type: typeOf(t.note), ...(t.note.born ? { born: t.note.born } : {}), link: t.note.link || null };
+  const meta = { type: typeOf(t.note), ...(t.note.born ? { born: t.note.born } : {}), link: t.note.link || null, who: shareWho(t.note.who) };
   // Text einer Notiz: nur, wenn er beim Teilen mitgeteilt wurde (Notizen ohne Datum, ab dieser Version)
   const text = (t.copy ? t.note.shared?.text : t.note.share?.text) ? t.note.text || '' : null;
   if (kind === 'series') return { title: t.note.title, color: t.note.color, recur: noSkips(t.note.recur), recurPast: (t.note.recurPast || []).map(noSkips), pause: !!t.note.pause, text, ...meta };
@@ -1229,6 +1232,7 @@ function cleanShare(kind, d) {
   if (Number.isInteger(d.born) && d.born >= 1900 && d.born <= new Date().getFullYear()) out.born = d.born;
   // Meeting-Link: fehlt er (ältere App-Version), bleibt der bisherige stehen
   if ('link' in d) out.link = validLink(d.link);
+  if ('who' in d) out.who = shareWho(d.who);
   if (kind === 'series') {
     out.recur = cleanRecur(d.recur);
     out.recurPast = Array.isArray(d.recurPast) ? d.recurPast.map(cleanRecur).filter(Boolean).slice(0, 50) : [];
@@ -1253,6 +1257,7 @@ async function applyShare(pid, kind, t, data) {
   if (n && t.copy && data.type && n.type !== data.type) { n.type = data.type; nChanged = true; }
   if (n && t.copy && (n.born || null) !== (data.born || null)) { if (data.born) n.born = data.born; else delete n.born; nChanged = true; }
   if (n && 'link' in data && (n.link || null) !== (data.link || null)) { if (data.link) n.link = data.link; else delete n.link; nChanged = true; }
+  if (n && 'who' in data && !eq(shareWho(n.who), data.who)) { if (data.who) n.who = data.who; else delete n.who; nChanged = true; }
   if (kind === 'series' && n) {
     const keepSkips = (r, all) => (r ? { ...r, skips: (all.find(x => x?.start === r.start)?.skips || []) } : r);
     const old = [n.recur, ...(n.recurPast || [])].filter(Boolean);
@@ -1297,6 +1302,7 @@ async function makeCopy(pid, s) {
   if (d.type) note.type = d.type;
   if (d.born) note.born = d.born;
   if (d.link) note.link = d.link;
+  if (d.who) note.who = d.who;
   if (s.kind === 'series') { note.recur = d.recur || null; if (d.recurPast?.length) note.recurPast = d.recurPast; if (d.pause) note.pause = true; if (d.text) note.text = d.text; }
   await DB.put('notes', note);
   if (s.kind === 'entry') {
