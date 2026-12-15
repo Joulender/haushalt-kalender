@@ -464,3 +464,150 @@ Object.assign(EN, {
   'Hat nicht geklappt. Versuch es noch einmal.': 'That didn’t work. Please try again.',
   'Dieses Gerät wurde in deinem Konto abgemeldet. Melde dich mit deiner PIN wieder an.': 'This device was signed out of your account. Sign in again with your PIN.',
 });
+
+/* ---------- Echtzeit-Abgleich ---------- */
+// Ändert ein anderes Gerät oder ein Mitglied etwas, kommt über Supabase Realtime (Broadcast) nur ein Klopfzeichen „sync“,
+// nie Inhalt. Dann holt sich die App die Änderung wie beim normalen Abgleich. Läuft nur, solange die App sichtbar ist.
+// Themen: eigenes Konto (aus ID und Anmelde-E-Mail gehasht, Freunde kennen es nicht), je geteilter Termin, je Gruppe.
+const RT = { ws: null, pid: null, ref: 0, joined: new Map(), want: new Set(), out: new Set(), outT: 0, hb: 0, retry: 0, retryT: 0, hideT: 0, own: '', lastIn: {}, inT: {} };
+const rtOn = () => typeof sbOn === 'function' && sbOn() && typeof WebSocket === 'function';
+const rtAcct = () => { const pid = S.profile?.id; const a = pid && acct(pid); return a && a.uid && !a.needLogin ? { pid, a } : null; };
+async function rtOwnTopic(a) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`hk-rt:${a.uid}:${a.login || ''}`));
+  return 'hk-u-' + [...new Uint8Array(buf)].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+const rtShareIds = pid => Object.keys((typeof shareState === 'function' && shareState(pid)) || {}).filter(id => /^[0-9a-f-]{36}$/i.test(id));
+const rtGroupIds = () => (GM.pid === S.profile?.id && GM.st ? Object.values(GM.st.groups).filter(g => g.status === 'accepted').map(g => g.id) : []);
+async function rtTopics() {
+  const c = rtAcct();
+  if (!c) return new Set();
+  RT.own = await rtOwnTopic(c.a);
+  const t = new Set([RT.own]);
+  for (const id of rtShareIds(c.pid).slice(0, 50)) t.add(`hk-s-${id}`);
+  for (const id of rtGroupIds().slice(0, 50)) t.add(`hk-g-${id}`);
+  return t;
+}
+function rtSend(msg) { if (RT.ws?.readyState === 1) RT.ws.send(JSON.stringify({ ...msg, ref: String(++RT.ref) })); }
+function rtJoin(topic) {
+  if (RT.joined.has(topic)) return;
+  const jr = String(++RT.ref);
+  RT.joined.set(topic, jr);
+  rtSend({ topic: `realtime:${topic}`, event: 'phx_join', join_ref: jr, payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, postgres_changes: [], private: false } } });
+}
+function rtLeave(topic) {
+  const jr = RT.joined.get(topic);
+  if (!jr) return;
+  RT.joined.delete(topic);
+  rtSend({ topic: `realtime:${topic}`, event: 'phx_leave', join_ref: jr, payload: {} });
+}
+async function rtRefresh() {
+  if (!rtOn() || document.hidden || !rtAcct()) { rtStop(); return; }
+  if (RT.pid !== S.profile.id) { rtStop(); RT.pid = S.profile.id; }
+  RT.want = await rtTopics();
+  if (!RT.ws) { if (!RT.retryT) rtConnect(); return; }
+  if (RT.ws.readyState !== 1) return;
+  for (const t of [...RT.joined.keys()]) if (!RT.want.has(t)) rtLeave(t);
+  for (const t of RT.want) rtJoin(t);
+}
+function rtConnect() {
+  const url = SB.url().replace(/^http/, 'ws') + `/realtime/v1/websocket?apikey=${encodeURIComponent(SB.key())}&vsn=1.0.0`;
+  let ws;
+  try { ws = new WebSocket(url); } catch { return; }
+  RT.ws = ws;
+  RT.joined.clear();
+  ws.onopen = () => {
+    RT.retry = 0;
+    for (const t of RT.want) rtJoin(t);
+    clearInterval(RT.hb);
+    RT.hb = setInterval(() => rtSend({ topic: 'phoenix', event: 'heartbeat', payload: {} }), 25000);
+    rtFlushOut();
+  };
+  ws.onmessage = ev => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m?.event !== 'broadcast' || m.payload?.event !== 'sync') return;
+    const topic = String(m.topic || '').replace(/^realtime:/, '');
+    if (RT.joined.has(topic)) rtIncoming(topic);
+  };
+  ws.onclose = () => {
+    if (RT.ws !== ws) return;
+    clearInterval(RT.hb);
+    RT.ws = null;
+    RT.joined.clear();
+    if (document.hidden || !rtAcct()) return;
+    // Neu verbinden, mit wachsender Pause (höchstens 5 Minuten)
+    const wait = Math.min(300000, 2000 * 2 ** RT.retry++);
+    clearTimeout(RT.retryT);
+    RT.retryT = setTimeout(() => { RT.retryT = 0; rtRefresh().catch(() => {}); }, wait);
+  };
+}
+function rtStop() {
+  clearInterval(RT.hb); clearTimeout(RT.retryT); RT.retryT = 0;
+  const ws = RT.ws;
+  RT.ws = null; RT.joined.clear(); RT.pid = null;
+  if (ws) try { ws.close(); } catch {}
+}
+// Klopfzeichen bekommen: höchstens alle 3 Sekunden je Art abgleichen
+function rtIncoming(topic) {
+  const kind = topic.startsWith('hk-g-') ? 'g' : 'c';
+  const run = () => {
+    RT.lastIn[kind] = Date.now(); RT.inT[kind] = 0;
+    const pid = S.profile?.id;
+    if (!pid) return;
+    if (kind === 'g') { if (typeof gmSync === 'function') gmSync(pid).catch(() => {}); }
+    else if (typeof cloudSoon === 'function') cloudSoon(300);
+  };
+  if (RT.inT[kind]) return;
+  const wait = Math.max(0, 3000 - (Date.now() - (RT.lastIn[kind] || 0)));
+  RT.inT[kind] = setTimeout(run, wait);
+}
+// Eigene Änderung erfolgreich gesendet: den anderen kurz Bescheid geben (gesammelt, nach 1,5 Sekunden)
+function rtPing(topics) {
+  for (const t of topics) RT.out.add(t);
+  clearTimeout(RT.outT);
+  RT.outT = setTimeout(rtFlushOut, 1500);
+}
+function rtFlushOut() {
+  if (!RT.ws || RT.ws.readyState !== 1 || !RT.out.size) return;
+  for (const t of RT.out) {
+    if (!RT.joined.has(t)) rtJoin(t);
+    rtSend({ topic: `realtime:${t}`, event: 'broadcast', join_ref: RT.joined.get(t), payload: { type: 'broadcast', event: 'sync', payload: {} } });
+  }
+  RT.out.clear();
+}
+const RT_GROUP_READ = new Set(['g_sync', 'g_keys']);
+function rtAfterRpc(pid, fn, args) {
+  if (pid !== S.profile?.id || !RT.own) return;
+  const a = args || {};
+  if (fn === 'put_doc') rtPing([RT.own]);
+  else if (['update_share', 'respond', 'leave_share', 'delete_share', 'remove_member', 'set_member'].includes(fn)) {
+    const sid = a.p_id || a.p_share;
+    rtPing([RT.own, ...(sid ? [`hk-s-${sid}`] : [])]);
+  } else if (fn.startsWith('g_') && !RT_GROUP_READ.has(fn)) {
+    const gids = a.p_group ? [a.p_group] : rtGroupIds();
+    rtPing([RT.own, ...gids.map(id => `hk-g-${id}`)]);
+  }
+}
+if (typeof sbRpc === 'function') {
+  const sbRpc0 = sbRpc;
+  // eslint-disable-next-line no-global-assign
+  sbRpc = async function (pid, fn, args) {
+    const r = await sbRpc0(pid, fn, args);
+    try { rtAfterRpc(pid, fn, args); } catch {}
+    return r;
+  };
+}
+// Nach jedem Abgleich die Themen auffrischen (neue Gruppe, neuer geteilter Termin)
+for (const name of ['cloudSync', 'gmSync']) {
+  const f0 = window[name];
+  if (typeof f0 !== 'function') continue;
+  window[name] = async function (...args) {
+    try { return await f0.apply(this, args); } finally { setTimeout(() => rtRefresh().catch(() => {}), 0); }
+  };
+}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(RT.hideT);
+  // Kurz weggeschaut (z. B. Foto ausgewählt): Verbindung bleibt; nach 30 Sekunden im Hintergrund wird sie getrennt
+  if (document.hidden) RT.hideT = setTimeout(rtStop, 30000);
+  else rtRefresh().catch(() => {});
+});
+setTimeout(() => rtRefresh().catch(() => {}), 3000);
