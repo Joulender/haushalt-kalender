@@ -57,3 +57,24 @@ Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: *
 |---|---|
 | `supabase/migrations/2026-12-15_gruppen_e2e.sql` | Ende-zu-Ende-Verschlüsselung für Gruppen (ab hk-v64). Ohne sie läuft die App wie bisher, nur der Schalter „Ende-zu-Ende verschlüsseln“ erscheint nicht. |
 | `supabase/migrations/2026-12-15b_gruppen_verlauf.sql` | Pro Mitglied einstellbar, ob es ältere Beiträge sieht (ab hk-v69). Nach der Migration darüber einspielen. Ohne sie sehen neue Mitglieder wie bisher alles. |
+| `supabase/migrations/2026-12-15c_push.sql` | Erinnerungen bei geschlossener App (ab hk-v71). Danach die Schritte unter „Erinnerungen per Push“. Ohne sie kommen Erinnerungen nur bei offener App. |
+
+## Erinnerungen per Push (einmalig)
+
+Der Server schickt zur Uhrzeit eine leere Push-Nachricht; was angezeigt wird, steht nur auf dem Gerät.
+
+1. Schlüsselpaar erzeugen (auf einem Computer mit Node): `npx web-push generate-vapid-keys`
+2. **Edge Functions → Secrets**: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` (aus Schritt 1), `VAPID_SUBJECT` (z. B. `https://joulender.github.io`), `CRON_SECRET` (eine lange Zufallszeichenfolge).
+3. Funktion bereitstellen, ohne JWT-Prüfung: `supabase functions deploy push --no-verify-jwt`
+4. **Database → Extensions**: `pg_cron` und `pg_net` einschalten. Dann im SQL Editor (Projekt-Adresse und CRON_SECRET einsetzen):
+
+```sql
+select cron.schedule('hk-push', '* * * * *', $$
+  select net.http_post(
+    url := 'https://DEIN-PROJEKT.supabase.co/functions/v1/push',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', 'DEIN-CRON-SECRET'),
+    body := '{}'::jsonb)
+$$);
+```
+
+5. Den öffentlichen Schlüssel aus Schritt 1 in `config.js` bei `vapid` eintragen.
