@@ -2440,6 +2440,7 @@ function noteForm(n, { pause = true, below = '', type = null, when = '', remind 
         <label class="field"><span><span class="only-event">${T('Beginn')}</span><span class="only-note">${T('Uhrzeit (optional)')}</span></span><input type="time" name="efrom"></label>
         <label class="field"><span>${T('Ende (optional)')}</span><input type="time" name="eto"></label>
       </div>
+      <p class="help ov-warn" role="status" hidden></p>
       <div class="row st-row">
         <div class="seg sm st-seg" role="radiogroup" aria-label="${T('Status')}">
           <label><input type="radio" name="status" value="done"><span>${T('Erledigt')}</span></label>
@@ -2942,6 +2943,7 @@ function evWhenHTML(e) {
       <label class="field"><span>${T('Beginn')}</span><input type="time" name="efrom" value="${tt?.from || ''}"></label>
       <label class="field"><span>${T('Ende (optional)')}</span><input type="time" name="eto" value="${tt?.to || ''}"></label>
     </div>
+    <p class="help ov-warn" role="status" hidden></p>
   </fieldset>`;
 }
 function npWhenHTML(e, n) {
@@ -3116,6 +3118,7 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
     if (d0) { f.rstart.value = d0; f.rstart.defaultValue = d0; }
   }
   freqLabels(f);
+  overlapCheck(f);
   NP.snap = formSnap(f);
   if (draft) restoreForm(f, Object.entries(draft.now).flatMap(([k, vs]) => vs.map(v => [k, v])), draft.keys);
   $('.npage', pageLayer).scrollTop = scroll;
@@ -7510,6 +7513,43 @@ document.addEventListener('change', ev => {
   if (w.d === 'date' && k && !k.checked) { k.checked = true; k.dispatchEvent(new Event('change', { bubbles: true })); }
 });
 
+// Überschneidung: Hinweis unter Datum und Uhrzeit, wenn zur selben Zeit schon etwas mit Uhrzeit ansteht
+// (kein Hindernis: speichern geht trotzdem, wie bei Google Kalender)
+function overlapsAt(ds, from, to, exceptId = null) {
+  const a = minOf(from), b = to && to > from ? minOf(to) : a + 60;
+  return entriesForDay(ds).filter(x => {
+    if (x.id === exceptId || x.status === 'done') return false;
+    const n = noteById(x.noteId);
+    if (!n || typeOf(n) === 'note') return false;
+    // Zeitraum mit Uhrzeit: zählt am ersten Tag ab Beginn, am letzten bis zum Ende, dazwischen ganz
+    const rt = rtimeOf(x), t = timeOf(x);
+    let s0, e0;
+    if (t) { s0 = minOf(t.from); e0 = t.to ? minOf(t.to) : s0 + 60; }
+    else if (rt) { s0 = ds === x.date ? minOf(rt.from) : 0; e0 = ds === x.end && rt.to ? minOf(rt.to) : 1440; }
+    else return false;
+    return s0 < b && a < e0;
+  }).map(x => {
+    const t = timeOf(x) || rtimeOf(x);
+    return `„${noteById(x.noteId).title}“${t && timeOf(x) ? ` (${fmtTime(t)})` : ''}`;
+  });
+}
+function overlapCheck(f = npForm()) {
+  const el = f?.querySelector('.ov-warn');
+  if (!el) return;
+  const ev = f.querySelector('.ev-when');
+  const pick = n => f.elements[n]?.value || '';
+  const isEv = !!ev || (!f.dataset.id && !!f.querySelector('[name=ntype][value=event]:checked'));
+  const date = pick(ev ? 'edate' : 'date'), end = pick(ev ? 'eend' : 'end') || date;
+  const all = !!f.elements[ev ? 'eall' : 'allday']?.checked, from = pick('efrom'), to = pick('eto');
+  // Nur ein Tag mit Uhrzeit (über Mitternacht: bis 24 Uhr am ersten Tag)
+  const one = end === date || (!f.dataset.id && f.querySelector('[name=kind][value=day]:checked') && !ev);
+  const hits = isEv && !all && isDay(date) && TIME_RE.test(from) && one ? overlapsAt(date, from, to > from ? to : '', NP?.entryId) : [];
+  el.textContent = hits.length ? T('Zur selben Zeit: {l}', { l: hits.slice(0, 3).join(', ') + (hits.length > 3 ? ' …' : '') }) : '';
+  el.hidden = !hits.length;
+}
+document.addEventListener('change', ev => { if (ev.target.form?.id === 'np-form') overlapCheck(ev.target.form); });
+document.addEventListener('input', ev => { if (ev.target.form?.id === 'np-form' && ev.target.type === 'time') overlapCheck(ev.target.form); });
+
 // Art gewechselt: passender Beispielname; ein Termin bekommt die nächste volle Stunde, die Wiederholung klappt passend auf oder zu
 document.addEventListener('change', e => {
   const t = e.target;
@@ -7611,7 +7651,8 @@ document.addEventListener('change', e => {
   // „Bis“ nie vor dem Start
   if (e.target.name === 'date' && e.target.form?.end && e.target.value) {
     const next = iso(addDays(parse(e.target.value), 1));
-    e.target.form.end.min = e.target.form.dataset.submit === 'add-date' || e.target.form.querySelector('[name=kind]') ? next : e.target.value;
+    // Neuer Termin (Von/Bis wie bei Apple): „Bis“ darf am selben Tag sein, das Mitrücken erledigt evWhenBox
+    e.target.form.end.min = !evWhenBox(e.target) && (e.target.form.dataset.submit === 'add-date' || e.target.form.querySelector('[name=kind]')) ? next : e.target.value;
     if (!e.target.form.end.value || e.target.form.end.value < e.target.form.end.min) e.target.form.end.value = e.target.form.end.min;
   }
 });

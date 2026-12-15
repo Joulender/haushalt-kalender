@@ -1732,4 +1732,5 @@ const EN = {
   "Das geht erst, wenn der Server aktualisiert ist.": "This works once the server has been updated.",
   "{n} sieht jetzt auch ältere Beiträge": "{n} now also sees earlier posts",
   "{n} sieht nur noch Beiträge ab dem Beitritt": "{n} now only sees posts from joining on",
+  "Zur selben Zeit: {l}": "At the same time: {l}",
 };

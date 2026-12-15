@@ -2485,3 +2485,7 @@ form:has([name=ntype][value=note]:checked) .no-note { display: none !important; 
 .gm-m { flex-wrap: wrap; }
 .gm-hist { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0 2px 42px; font-size: 14px; font-weight: 600; cursor: pointer; }
 .gm-hist .msub { display: block; font-weight: 400; }
+
+/* Überschneidung beim Anlegen (nur ein Hinweis) */
+.ov-warn { color: color-mix(in srgb, #d08a00 55%, var(--ink)); font-weight: 600; margin: 2px 0 0; }
+.ov-warn::before { content: "⚠ "; }
