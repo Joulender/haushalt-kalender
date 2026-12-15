@@ -8,7 +8,7 @@ const GM_MAX = 200 * 1048576;
 const GM_REC_MAX = 180;
 const GM_EMOJI = ['❤️', '😂', '😮', '😢', '👍', '🙏'];
 const GM_PICK = ['🏖️', '🎉', '🍕', '⚽', '🎄', '📚', '💼', '🏠', '❤️', '✈️', '🎸', '🌱'];
-const GM = { pid: null, st: null, gid: null, tab: 'diary', err: '', lastSync: 0, urls: [], fresh: new Set(), rec: null, dirty: false };
+const GM = { pid: null, st: null, gid: null, sec: store.get('hk.gmSec', 'groups') === 'friends' ? 'friends' : 'groups', tab: 'diary', err: '', lastSync: 0, urls: [], fresh: new Set(), rec: null, dirty: false };
 
 /* ---------- Speicher auf dem Gerät ---------- */
 
@@ -395,8 +395,14 @@ async function renderGm(el) {
   if (S.view !== 'shared' || S.profile?.id !== pid) return;
   const g = GM.gid && gmGroup(GM.gid);
   if (GM.gid && (!g || g.status !== 'accepted' || g.hidden)) GM.gid = null;
+  if (!GM.gid && GM.sec === 'friends') {
+    frFrom = 'gm';
+    await friendsSync(pid).catch(() => {});
+    if (S.view !== 'shared' || S.profile?.id !== pid) return;
+  }
   const y = window.scrollY;
   el.innerHTML = GM.gid ? gmGroupHTML(g) : gmListHTML();
+  if (!GM.gid && GM.sec === 'friends') friendsBind(el);
   window.scrollTo(0, y);
   const fs = $('#fab-slot');
   if (fs) fs.innerHTML = fabHTML();
@@ -441,15 +447,29 @@ function gmSyncLine() {
 }
 
 function gmListHTML() {
-  const inv = gmInvites(), groups = gmGroups();
   return `<div class="gm">
     <div class="gm-top">
       <h1 class="gm-h sr">${T('Gemeinsam')}</h1>
+      ${gmSecHTML()}
       <span class="gm-topb">
-        <button class="btn soft sm" data-action="friends-gm">${ICON.people}${T('Freunde verwalten')}</button>
-        <button class="btn primary sm" data-action="gm-new">${ICON.plus}${T('Neue Gruppe')}</button>
+        ${GM.sec === 'friends' ? `<button class="btn soft sm" data-action="fcat-manage">${T('Kategorien')}</button>` : `<button class="btn primary sm" data-action="gm-new">${ICON.plus}${T('Neue Gruppe')}</button>`}
       </span>
     </div>
+    ${GM.sec === 'friends' ? `<section class="gm-friends" aria-label="${T('Freunde')}">${friendsBodyHTML()}</section>` : gmGroupsHTML()}
+    ${gmSyncLine()}
+  </div>`;
+}
+
+// Umschalter im Reiter „Gemeinsam“: Gruppen oder Freunde
+// Offene Einladungen stehen als Zahl an „Gruppen“, damit man sie auch im Bereich Freunde sieht
+function gmSecHTML() {
+  const inv = gmInvites().length;
+  return `<div class="seg gm-sec" role="group" aria-label="${T('Bereich')}">${[['groups', 'Gruppen'], ['friends', 'Freunde']].map(([k, t]) => `<button type="button" data-action="gm-sec" data-s="${k}" aria-pressed="${GM.sec === k}">${T(t)}${k === 'groups' && inv ? `<span class="gm-new" aria-hidden="true">${inv}</span><span class="sr">${esc(T(inv === 1 ? '1 Einladung' : '{n} Einladungen', { n: inv }))}</span>` : ''}</button>`).join('')}</div>`;
+}
+
+function gmGroupsHTML() {
+  const inv = gmInvites(), groups = gmGroups();
+  return `
     ${inv.length ? `<section class="gm-invs" aria-label="${T('Einladungen')}">${inv.map(g => `
       <div class="gm-inv">
         ${gmAvatar(g)}
@@ -474,9 +494,7 @@ function gmListHTML() {
       <span class="gm-intro-ic" aria-hidden="true">${ICON.people}</span>
       <p><b>${T('Noch keine Gruppe')}</b></p>
       <p>${T('Leg eine Gruppe an und lade Personen aus deiner Freundesliste ein. Dann schreibt ihr zusammen Tagebuch und sammelt Seiten, zum Beispiel für einen Urlaub.')}</p>
-    </section>`}
-    ${gmSyncLine()}
-  </div>`;
+    </section>`}`;
 }
 
 function gmGroupHTML(g) {
@@ -1562,6 +1580,7 @@ Object.assign(actions, {
   'gm-new': gmNewGroup,
   'gm-answer': el => gmAnswer(el.dataset.id, el.dataset.a === '1'),
   'gm-open': el => gmOpen(el.dataset.id),
+  'gm-sec': el => { GM.sec = el.dataset.s === 'friends' ? 'friends' : 'groups'; store.set('hk.gmSec', GM.sec); renderGm($('#view')).then(() => $(`[data-action="gm-sec"][data-s="${GM.sec}"]`)?.focus({ preventScroll: true })); },
   'gm-back': () => { GM.gid = null; GM.fresh = new Set(); renderGm($('#view')); window.scrollTo(0, 0); },
   'gm-tab': el => { GM.tab = el.dataset.t; renderGm($('#view')); $(`[data-action="gm-tab"][data-t="${GM.tab}"]`)?.focus({ preventScroll: true }); },
   'gm-menu': gmMenu,

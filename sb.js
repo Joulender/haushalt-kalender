@@ -102,6 +102,8 @@ async function sbRpc(pid, fn, args = {}) {
 async function sbMedia(pid, method, id, blob) {
   const a = acct(pid);
   const path = `${a.uid}/${encodeURIComponent(id)}`;
+  // Ende-zu-Ende: Dateien gehen nur verschlüsselt an den Server
+  if (blob && method === 'POST') blob = await sealBlob(pid, blob);
   for (let i = 0; i < 2; i++) {
     const tok = await sbToken(pid);
     const res = await sbFetch(method === 'GET' ? `/storage/v1/object/authenticated/media/${path}` : `/storage/v1/object/media/${path}`, {
@@ -118,9 +120,218 @@ async function sbMedia(pid, method, id, blob) {
       throw new CloudError(T('Dein Speicher für Fotos und Sprachmemos ist voll (500 MB). Neue Dateien bleiben nur auf diesem Gerät.'), 507);
     }
     if (!res.ok) throw new CloudError(sbErrText(res.status), res.status);
-    return method === 'GET' ? new Uint8Array(await res.arrayBuffer()) : true;
+    return method === 'GET' ? openBytes(pid, new Uint8Array(await res.arrayBuffer())) : true;
   }
   throw new CloudError(sbErrText(401), 401);
+}
+
+/* ---------- Ende-zu-Ende-Verschlüsselung (eigene Daten) ---------- */
+// Notizen, Termine, Tagebuch, Fotos und Sprachmemos gehen nur verschlüsselt an den Server. Der Schlüssel ist zufällig
+// und liegt auf den eigenen Geräten; am Server liegt er nur mit dem Verschlüsselungs-Passwort verpackt (PBKDF2, AES-GCM),
+// damit ein neues Gerät ihn mit dem Passwort holen kann. Was mit anderen geteilt wird (geteilte Termine, Gruppen in
+// „Gemeinsam“), bleibt für den Server lesbar, sonst könnten die anderen es nicht sehen.
+const E2E_MAGIC = [0x48, 0x4b, 0x45, 0x31]; // „HKE1“ vor jeder verschlüsselten Datei
+const E2E_MIN = 10;
+const e2eKey = pid => acct(pid)?.e2e?.dk || null;
+const isSealed = d => !!d && d.e2e === 1 && typeof d.ct === 'string' && typeof d.wk === 'string' && !!d.kdf?.salt;
+const e2eNeedText = () => T('Deine Daten sind Ende-zu-Ende-verschlüsselt. Gib auf diesem Gerät einmal dein Verschlüsselungs-Passwort ein, damit es abgleichen kann.');
+
+async function e2eNew(pass) {
+  const dk = bytesToB64(crypto.getRandomValues(new Uint8Array(32)));
+  const salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+  const kek = await deriveKey(pass, salt, KDF_ITER);
+  const wk = bytesToB64(await encryptBytes(kek, b64ToBytes(dk)));
+  return { dk, wk, kdf: { salt, iter: KDF_ITER }, since: Date.now() };
+}
+// Den Schlüssel mit dem Passwort auspacken; null, wenn das Passwort nicht passt
+async function e2eUnwrap(pass, sealed) {
+  try {
+    const kek = await deriveKey(pass, sealed.kdf.salt, e2eIter(sealed.kdf.iter));
+    return bytesToB64(await decryptBytes(kek, b64ToBytes(sealed.wk)));
+  } catch { return null; }
+}
+async function e2eSeal(pid, doc) {
+  const k = acct(pid).e2e;
+  const ct = await encryptBytes(k.dk, textBytes(JSON.stringify(doc)));
+  return { e2e: 1, kdf: k.kdf, wk: k.wk, since: k.since, ct: bytesToB64(ct), savedAt: doc.savedAt };
+}
+async function e2eOpenWith(dk, sealed) {
+  return JSON.parse(new TextDecoder().decode(await decryptBytes(dk, b64ToBytes(sealed.ct))));
+}
+// Verschlüsselte Fassung vom Server öffnen. Ohne passenden Schlüssel (neues Gerät, auf einem anderen Gerät neu
+// eingeschaltet): nichts hochladen, sondern nach dem Passwort fragen.
+async function e2eOpen(pid, sealed) {
+  const dk = e2eKey(pid);
+  if (dk) {
+    try {
+      const doc = await e2eOpenWith(dk, sealed);
+      if (acct(pid).e2e.wk !== sealed.wk) patchAcct(pid, { e2e: { ...acct(pid).e2e, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since } });
+      return doc;
+    } catch { /* anderer Schlüssel: Passwort nötig */ }
+  }
+  // Gerade ausgeschaltet: Der alte Schlüssel liest die letzte verschlüsselte Fassung noch (nur lesen, hochgeladen wird
+  // unverschlüsselt). Wurde woanders mit neuem Passwort eingeschaltet, passt er nicht: dann nach dem Passwort fragen.
+  const old = acct(pid).e2eOld;
+  if (old?.dk) {
+    try { return await e2eOpenWith(old.dk, sealed); } catch { /* anderer Schlüssel */ }
+  }
+  patchAcct(pid, { e2eNeed: { wk: sealed.wk, kdf: sealed.kdf, since: sealed.since } });
+  // Von selbst nur fragen, wenn gerade kein Fenster und keine Seite offen ist; sonst steht es im Profilmenü
+  if (pid === S.profile?.id && !e2eAsked.has(pid) && modalLayer.hidden && !NP) { e2eAsked.add(pid); setTimeout(() => { if (modalLayer.hidden && !NP) e2eUnlock(pid); }, 300); }
+  throw new CloudError(e2eNeedText(), 423);
+}
+const e2eAsked = new Set();
+// „Passwort anzeigen“ für alle Passwortfelder im Fenster (gegen Vertipper)
+const pwShowHTML = () => `<label class="check-row pw-show"><input type="checkbox" data-showpw><span>${T('Passwort anzeigen')}</span></label>`;
+document.addEventListener('change', e => {
+  if (!e.target.matches?.('[data-showpw]')) return;
+  e.target.closest('form')?.querySelectorAll('input[data-pw]').forEach(i => { i.type = e.target.checked ? 'text' : 'password'; });
+});
+// Rundenzahl kommt vom Server: begrenzen, sonst ließe sich das Gerät mit einem Riesenwert einfrieren
+const e2eIter = n => Math.min(Math.max(Number(n) || KDF_ITER, 100000), 5000000);
+// Nachweis fürs Ausschalten: nur wer den Schlüssel hat, kann ihn erzeugen
+const e2eOffText = k => `off:${k.wk}:${k.since}`;
+async function e2eOffMake(k) { return bytesToB64(await encryptBytes(k.dk, textBytes(e2eOffText(k)))); }
+async function e2eOffValid(pid, proof) {
+  const k = acct(pid).e2e;
+  if (!k || typeof proof !== 'string') return false;
+  try { return new TextDecoder().decode(await decryptBytes(k.dk, b64ToBytes(proof))) === e2eOffText(k); } catch { return false; }
+}
+async function sealBlob(pid, blob) {
+  const dk = e2eKey(pid);
+  if (!dk) return blob;
+  const ct = await encryptBytes(dk, new Uint8Array(await blob.arrayBuffer()));
+  const out = new Uint8Array(4 + ct.length);
+  out.set(E2E_MAGIC);
+  out.set(ct, 4);
+  return new Blob([out], { type: 'application/octet-stream' });
+}
+async function openBytes(pid, bytes) {
+  if (!bytes || bytes.length < 16 || !E2E_MAGIC.every((b, i) => bytes[i] === b)) return bytes;
+  // Aktueller Schlüssel, sonst der von vor dem Ausschalten. Passt keiner: Datei überspringen statt den Abgleich anzuhalten.
+  for (const dk of [e2eKey(pid), acct(pid)?.e2eOld?.dk].filter(Boolean)) {
+    try { return await decryptBytes(dk, bytes.subarray(4)); } catch { /* nächster Schlüssel */ }
+  }
+  console.warn('Verschlüsselte Datei ohne passenden Schlüssel');
+  return null;
+}
+
+// Fragt nach dem Verschlüsselungs-Passwort; liefert den ausgepackten Schlüssel oder null
+async function e2eAskPass(sealed, { title = 'Verschlüsselungs-Passwort', text = '' } = {}) {
+  let dk = null;
+  const fd = await formDialog({
+    title,
+    body: `<p class="m-text">${T(text || 'Deine Daten sind Ende-zu-Ende-verschlüsselt. Gib das Verschlüsselungs-Passwort ein, das du beim Einschalten festgelegt hast.')}</p>
+      <div class="field"><label for="e2e-pass">${T('Verschlüsselungs-Passwort')}</label><input id="e2e-pass" name="pass" type="password" data-pw autocomplete="current-password" required></div>
+      ${pwShowHTML()}
+      <details class="m-more"><summary>${T('Passwort vergessen?')}</summary><p class="help">${T('Auf einem Gerät, auf dem du noch angemeldet bist, kannst du im Profilmenü unter „Ende-zu-Ende-Verschlüsselung“ ein neues Passwort festlegen. Danach gibst du hier das neue ein. Ohne Passwort und ohne eines deiner Geräte lassen sich die verschlüsselten Daten nicht wiederherstellen.')}</p></details>`,
+    ok: 'Entsperren',
+    validate: async f => {
+      dk = await e2eUnwrap(String(f.get('pass') || ''), sealed);
+      return dk ? '' : { field: 'pass', msg: T('Das Passwort stimmt nicht.') };
+    },
+  });
+  return fd && dk ? dk : null;
+}
+
+async function e2eUnlock(pid = S.profile?.id) {
+  const need = acct(pid)?.e2eNeed;
+  if (!need) return;
+  const dk = await e2eAskPass(need);
+  if (!dk) return;
+  // Dateien neu hochladen: Was dieses Gerät vorher unverschlüsselt geschickt hat, wird so überschrieben
+  patchAcct(pid, { e2e: { dk, wk: need.wk, kdf: need.kdf, since: need.since }, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [], lastError: null });
+  toast('Wird abgeglichen …');
+  try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Alles abgeglichen'); }
+  catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen.'); }
+}
+
+// Regeln für ein neues Verschlüsselungs-Passwort (Felder p1 und p2)
+function e2ePassError(f) {
+  const p1 = String(f.get('p1') || ''), p2 = String(f.get('p2') || '');
+  if (p1.length < E2E_MIN) return { field: 'p1', msg: T('Mindestens {n} Zeichen.', { n: E2E_MIN }) };
+  if (/^\d+$/.test(p1)) return { field: 'p1', msg: T('Nimm bitte nicht nur Ziffern, sondern auch Buchstaben.') };
+  const low = p1.toLowerCase();
+  if (new Set(low).size < 6 || /^(.{2,})\1+$/.test(low) || /^(passwort|password|haushalt|kalender|123456|qwertz|qwerty)+[\d!.]*$/.test(low)) return { field: 'p1', msg: T('Das Passwort ist zu leicht zu erraten. Nimm mehr verschiedene Zeichen, zum Beispiel einen kurzen Satz.') };
+  if (p1 !== p2) return { field: 'p2', msg: T('Die beiden Passwörter sind nicht gleich.') };
+  return '';
+}
+
+async function e2eDialog() {
+  const pid = S.profile.id, a = acct(pid);
+  closeModal();
+  if (!a) return;
+  if (a.e2eNeed) { e2eUnlock(pid); return; }
+  if (a.e2e) {
+    const what = await new Promise(resolve => {
+      openModal(`
+        <h2 class="m-title">${T('Ende-zu-Ende-Verschlüsselung ist an')}</h2>
+        <p class="m-text">${T('Nur deine Geräte können deine Daten auf dem Server lesen.')}</p>
+        <div class="plus-list">
+          <button class="plus-item" data-w="pw"><span class="pi-tx"><b>${T('Passwort ändern')}</b><small>${T('Deine Daten bleiben dabei verschlüsselt.')}</small></span></button>
+          <button class="plus-item danger" data-w="extra"><span class="pi-tx"><b>${T('Ausschalten')}</b><small>${T('Deine Daten liegen dann wieder unverschlüsselt auf dem Server.')}</small></span></button>
+        </div>
+        <div class="m-actions"><button class="btn soft" data-w="">${T('Schließen')}</button></div>`, { onClose: () => resolve(null) });
+      modalLayer.querySelectorAll('[data-w]').forEach(b => b.addEventListener('click', () => { modalClose = null; closeModal(); resolve(b.dataset.w || null); }));
+    });
+    if (!what) return;
+    const pw = `<div class="field"><label for="e2e-old">${T('Bisheriges Verschlüsselungs-Passwort')}</label><input id="e2e-old" name="old" type="password" data-pw autocomplete="current-password" required></div>`;
+    const checkOld = async f => ((await e2eUnwrap(String(f.get('old') || ''), acct(pid).e2e)) === acct(pid).e2e.dk ? '' : { field: 'old', msg: T('Das Passwort stimmt nicht.') });
+    if (what === 'extra') {
+      // Ausschalten nur mit dem Passwort: Wer nur das entsperrte Gerät hat, soll nicht alles offenlegen können
+      const fd = await formDialog({
+        title: 'Verschlüsselung ausschalten?',
+        body: `<p class="m-text">${T('Deine Daten liegen dann wieder unverschlüsselt auf dem Server. Deine anderen Geräte übernehmen das beim nächsten Abgleich.')}</p>${pw}${pwShowHTML()}`,
+        ok: 'Ausschalten',
+        validate: checkOld,
+      });
+      if (!fd) return;
+      const k = acct(pid).e2e;
+      patchAcct(pid, { e2e: null, e2eOld: k, e2eOffProof: await e2eOffMake(k), lastHash: null, mediaDone: [] });
+      cloudSoon(300);
+      toast('Verschlüsselung ausgeschaltet');
+      return;
+    }
+    // Passwort ändern: nur der verpackte Schlüssel ändert sich, die Daten bleiben verschlüsselt
+    const fd = await formDialog({
+      title: 'Passwort ändern',
+      body: `${pw}
+        <div class="field"><label for="e2e-p1">${T('Neues Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" data-pw autocomplete="new-password" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
+        <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" data-pw autocomplete="new-password" required></div>
+        ${pwShowHTML()}`,
+      ok: 'Passwort ändern',
+      validate: async f => (await checkOld(f)) || e2ePassError(f),
+    });
+    if (!fd) return;
+    const k = acct(pid).e2e, salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+    const wk = bytesToB64(await encryptBytes(await deriveKey(String(fd.get('p1')), salt, KDF_ITER), b64ToBytes(k.dk)));
+    patchAcct(pid, { e2e: { ...k, wk, kdf: { salt, iter: KDF_ITER } }, lastHash: null });
+    cloudSoon(300);
+    toast('Passwort geändert');
+    return;
+  }
+  const fd = await formDialog({
+    title: 'Ende-zu-Ende-Verschlüsselung',
+    body: `<p class="m-text">${T('Deine Termine, Notizen, dein Tagebuch, Fotos und Sprachmemos werden vor dem Hochladen verschlüsselt. Auf dem Server kann sie dann nur lesen, wer dein Passwort oder eines deiner Geräte hat.')}</p>
+      <details class="m-more"><summary>${T('Mehr erfahren')}</summary>
+        <p class="help">${T('Der Server sieht weiter, wann abgeglichen wird und wie groß die Daten sind. Ältere, unverschlüsselte Stände können noch eine Weile in den Server-Sicherungen liegen.')}</p>
+        <p class="help">${T('Was du mit anderen teilst (geteilte Termine, Gruppen in „Gemeinsam“), bleibt für den Server lesbar, damit die anderen es sehen.')}</p>
+      </details>
+      <div class="field"><label for="e2e-p1">${T('Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" data-pw autocomplete="new-password" minlength="${E2E_MIN}" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
+      <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" data-pw autocomplete="new-password" required></div>
+      ${pwShowHTML()}
+      <label class="check-row"><input type="checkbox" name="ok"><span><b>${T('Ich habe mir das Passwort notiert')}</b><small>${T('Du brauchst es auf jedem neuen Gerät. Ohne Passwort und ohne eines deiner Geräte sind die Daten auf dem Server nicht mehr zu öffnen.')}</small></span></label>
+      <p class="help">${T('Auf deinen Geräten bleiben die Daten wie bisher lesbar. Sichere sie mit einer PIN und der Bildschirmsperre.')}</p>`,
+    ok: 'Einschalten',
+    validate: async f => e2ePassError(f) || (f.get('ok') ? '' : { field: 'ok', msg: T('Bitte bestätige, dass du dir das Passwort notiert hast.') }),
+  });
+  if (!fd) return;
+  const k = await e2eNew(String(fd.get('p1')));
+  // Alles neu hochladen: das Dokument und alle Dateien, diesmal verschlüsselt (überschreibt die alten)
+  patchAcct(pid, { e2e: k, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [] });
+  toast('Wird verschlüsselt und abgeglichen …');
+  try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Verschlüsselung ist an'); }
+  catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen. Er wird später erneut versucht.'); }
 }
 
 /* ---------- Abgleich ---------- */
@@ -142,8 +353,36 @@ async function acctSync(pid, depth = 0) {
   try {
     let profile = await DB.get('profiles', pid);
     if (!profile) return false;
+    // Verschlüsselt, aber hier fehlt der Schlüssel: nichts hochladen, bis das Passwort eingegeben ist
+    if (acct(pid).e2eNeed) throw new CloudError(e2eNeedText(), 423);
+    // 2. Hat ein anderes Gerät inzwischen abgeglichen? Erst zusammenführen, nie blind überschreiben.
+    const st = await sbRpc(pid, 'sync_state');
+    if (st.handle && st.handle !== acct(pid).handle) patchAcct(pid, { handle: st.handle });
+    if ((st.login || null) !== (acct(pid).login || null)) patchAcct(pid, { login: st.login || null });
+    // PIN auf einem anderen Gerät geändert: einmal mit der neuen PIN anmelden, dann gilt sie auch hier
+    if ((Date.parse(st.pin_at) || 0) !== (Date.parse(acct(pid).pinAt) || 0)) {
+      patchAcct(pid, { needLogin: true, pinStale: true });
+      throw new CloudError(T('Deine PIN wurde auf einem anderen Gerät geändert. Melde dich mit der neuen PIN neu an.'), 401);
+    }
+    const rev = st.rev;
+    if (rev !== (acct(pid).rev || 0)) {
+      const r = await sbRpc(pid, 'get_doc');
+      let data = r?.data || null;
+      if (isSealed(data)) data = await e2eOpen(pid, data);
+      // Auf einem anderen Gerät ausgeschaltet: hier auch
+      // Auf einem anderen Gerät ausgeschaltet: nur mit Nachweis, der den Schlüssel braucht. Der Server allein kann die
+      // Verschlüsselung so nicht abschalten.
+      else if (data && acct(pid).e2e && await e2eOffValid(pid, data.e2eOff)) patchAcct(pid, { e2e: null, e2eOld: acct(pid).e2e, e2eOffProof: data.e2eOff, lastHash: null, mediaDone: [] });
+      if (data) {
+        await mergeRemote(pid, data, null, async m => sbMedia(pid, 'GET', m.id), ids => patchAcct(pid, { mediaDone: [...new Set([...(acct(pid).mediaDone || []), ...ids])] }));
+      }
+      patchAcct(pid, { rev: r?.rev || 0, lastHash: null });
+      profile = await DB.get('profiles', pid);
+      if (!profile) return false;
+    }
+    // Dateien erst nach dem Blick auf den Server: Ist dort inzwischen die Verschlüsselung an, gehen sie schon verschlüsselt hoch
     const snap = await DB.snapshotProfile(pid);
-    // 1. Neue Fotos und Sprachmemos, jede Datei einmal
+    // 2b. Neue Fotos und Sprachmemos, jede Datei einmal
     const done = new Set(acct(pid).mediaDone || []);
     for (const m of snap.media) {
       if (done.has(m.id) || !m.blob || leaving.has(pid)) continue;
@@ -160,7 +399,7 @@ async function acctSync(pid, depth = 0) {
       done.add(m.id);
       patchAcct(pid, { mediaDone: [...done] });
     }
-    // 1b. Gelöschte erst nach 10 Minuten auch online entfernen (Zeit für „Rückgängig“)
+    // 2c. Gelöschte erst nach 10 Minuten auch online entfernen (Zeit für „Rückgängig“)
     const t = tombs(pid), have = new Set(snap.media.map(m => m.id));
     for (const id of [...done]) {
       if (have.has(id) || !t[id] || Date.now() - t[id] < 600000) continue;
@@ -168,31 +407,13 @@ async function acctSync(pid, depth = 0) {
       done.delete(id);
       patchAcct(pid, { mediaDone: [...done] });
     }
-    // 2. Hat ein anderes Gerät inzwischen abgeglichen? Erst zusammenführen, nie blind überschreiben.
-    const st = await sbRpc(pid, 'sync_state');
-    if (st.handle && st.handle !== acct(pid).handle) patchAcct(pid, { handle: st.handle });
-    if ((st.login || null) !== (acct(pid).login || null)) patchAcct(pid, { login: st.login || null });
-    // PIN auf einem anderen Gerät geändert: einmal mit der neuen PIN anmelden, dann gilt sie auch hier
-    if ((Date.parse(st.pin_at) || 0) !== (Date.parse(acct(pid).pinAt) || 0)) {
-      patchAcct(pid, { needLogin: true, pinStale: true });
-      throw new CloudError(T('Deine PIN wurde auf einem anderen Gerät geändert. Melde dich mit der neuen PIN neu an.'), 401);
-    }
-    const rev = st.rev;
-    if (rev !== (acct(pid).rev || 0)) {
-      const r = await sbRpc(pid, 'get_doc');
-      if (r?.data) {
-        await mergeRemote(pid, r.data, null, async m => sbMedia(pid, 'GET', m.id), ids => patchAcct(pid, { mediaDone: [...new Set([...(acct(pid).mediaDone || []), ...ids])] }));
-      }
-      patchAcct(pid, { rev: r?.rev || 0, lastHash: null });
-      profile = await DB.get('profiles', pid);
-      if (!profile) return false;
-    }
     // 3. Eigene Fassung hochladen, wenn sich etwas geändert hat
     const doc = serverDoc(profile, await DB.snapshotProfile(pid));
     const hash = await sha256Hex(textBytes(JSON.stringify(doc)));
     if (hash !== acct(pid).lastHash) {
       if (leaving.has(pid) || !(await DB.get('profiles', pid))) return false;
-      const res = await sbRpc(pid, 'put_doc', { p_data: { ...doc, savedAt: new Date().toISOString() }, p_rev: acct(pid).rev || 0 });
+      const plain = { ...doc, savedAt: new Date().toISOString(), ...(acct(pid).e2eOffProof ? { e2eOff: acct(pid).e2eOffProof } : {}) };
+      const res = await sbRpc(pid, 'put_doc', { p_data: acct(pid).e2e ? await e2eSeal(pid, plain) : plain, p_rev: acct(pid).rev || 0 });
       if (res?.error) throw new CloudError(T('Deine Daten sind zu groß für den Abgleich (über 10 MB). Sie bleiben auf diesem Gerät.'), 413);
       if (res?.conflict) { patchAcct(pid, { rev: -1 }); return acctSync(pid, depth + 1); }
       patchAcct(pid, { rev: res.rev, lastHash: hash });
@@ -219,6 +440,7 @@ function acctStatusText(pid = S.profile?.id) {
   if (!a) return '';
   if (a.pinStale) return T('Deine PIN wurde auf einem anderen Gerät geändert. Tippe hier und gib die neue PIN ein.');
   if (a.needLogin) return T('Die Anmeldung ist abgelaufen. Tippe hier, um dich neu anzumelden.');
+  if (a.e2eNeed) return T('Verschlüsselt: Tippe hier und gib dein Verschlüsselungs-Passwort ein.');
   const when = a.lastSyncAt ? new Date(a.lastSyncAt).toLocaleString(LOC(), { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
   if (a.lastError) return `${T(a.lastError)}${when ? ' ' + T('Zuletzt abgeglichen am {w}.', { w: when }) : ''}`;
   return when ? T('Alle Geräte abgeglichen, zuletzt am {w} Uhr.', { w: when }) : T('Erster Abgleich läuft …');
@@ -226,7 +448,7 @@ function acctStatusText(pid = S.profile?.id) {
 
 function updateAcctStatus() {
   const el = $('#acct-status');
-  if (el) { const a = acct(S.profile?.id); el.textContent = acctStatusText(); el.classList.toggle('err', !!(a?.lastError || a?.needLogin)); }
+  if (el) { const a = acct(S.profile?.id); el.textContent = acctStatusText(); el.classList.toggle('err', !!(a?.lastError || a?.needLogin || a?.e2eNeed)); }
   updateBell();
 }
 
@@ -276,12 +498,12 @@ function wireIdMode() {
 
 function acctFieldsError(fd) {
   const pin = fd.get('pin') || '', pin2 = fd.get('pin2') || '';
-  if (!new RegExp(`^\\d{${PIN_LEN}}$`).test(pin)) return T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN });
-  if (pin !== pin2) return 'Die beiden PINs stimmen nicht überein.';
-  const em = emailError(emailNorm(fd.get('email')));
-  if (em) return em;
-  if (fd.get('idmode') === 'own') { const e = handleError((fd.get('handle') || '').trim()); if (e) return e; }
-  if (!(fd.get('code') || '').trim()) return 'Gib den Familien-Code ein.';
+  // Fehler stehen direkt am betroffenen Feld ({ field, msg }), nicht unten im Fenster
+  if (!new RegExp(`^\\d{${PIN_LEN}}$`).test(pin)) return { field: 'pin', msg: T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN }) };
+  if (pin !== pin2) return { field: 'pin2', msg: 'Die beiden PINs stimmen nicht überein.' };
+  if (fd.has('email')) { const em = emailError(emailNorm(fd.get('email'))); if (em) return { field: 'email', msg: em }; }
+  if (fd.get('idmode') === 'own') { const e = handleError((fd.get('handle') || '').trim()); if (e) return { field: 'handle', msg: e }; }
+  if (!(fd.get('code') || '').trim()) return { field: 'code', msg: 'Gib den Familien-Code ein.' };
   return '';
 }
 
@@ -295,6 +517,8 @@ const REG_ERR = {
   pin: 'Die PIN muss aus genau 6 Ziffern bestehen.',
   codelocked: 'Zu viele falsche Familien-Codes. Neue Konten lassen sich erst in einer Stunde wieder anlegen.',
 };
+// Zu welchem Feld gehört eine Server-Antwort beim Anlegen? Ohne Eintrag steht sie unten im Fenster.
+const REG_FIELD = { code: 'code', codelocked: 'code', taken: 'handle', invalid: 'handle', email: 'email', emailtaken: 'email', pin: 'pin' };
 
 let regBusy = false;
 async function register(fd, name, color) {
@@ -307,7 +531,13 @@ async function registerInner(fd, name, color) {
   $('.m-form .m-error').textContent = T('Konto wird angelegt …');
   try {
     const r = await sbAccount({ action: 'register', code: fd.get('code').trim(), pin: fd.get('pin'), email: emailNorm(fd.get('email')), handle: fd.get('idmode') === 'own' ? fd.get('handle').trim() : '', name, color });
-    if (r.error) return { error: T(REG_ERR[r.error] || 'Das Konto ließ sich nicht anlegen. Versuch es gleich noch einmal.') };
+    if (r.error) {
+      const msg = T(REG_ERR[r.error] || 'Das Konto ließ sich nicht anlegen. Versuch es gleich noch einmal.');
+      const field = REG_FIELD[r.error];
+      // Ist das Feld gerade nicht sichtbar (eigene ID nicht gewählt), bleibt die Meldung unten
+      const shown = field && !(field === 'handle' && fd.get('idmode') !== 'own');
+      return { error: shown ? { field, msg } : msg };
+    }
     return r;
   } catch (err) { return { error: err.message }; }
 }
@@ -320,7 +550,7 @@ async function newAccountDialog() {
     body: profileForm(null, { noPin: true }) + acctFields(),
     ok: 'Konto anlegen',
     validate: async fd => {
-      if (!fd.get('name').trim()) return 'Gib einen Namen ein.';
+      if (!fd.get('name').trim()) return { field: 'name', msg: 'Gib einen Namen ein.' };
       const e = acctFieldsError(fd);
       if (e) return e;
       const r = await register(fd, fd.get('name').trim(), fd.get('color'));
@@ -355,7 +585,7 @@ async function acctSetupDialog() {
       if (oldLen) {
         let ok = false;
         try { ok = await checkPin(p, fd.get('oldpin') || ''); } catch { return 'Die PIN kann hier nicht geprüft werden.'; }
-        if (!ok) return 'Die aktuelle PIN stimmt nicht.';
+        if (!ok) return { field: 'oldpin', msg: 'Die aktuelle PIN stimmt nicht.' };
       }
       const e = acctFieldsError(fd);
       if (e) return e;
@@ -430,10 +660,10 @@ async function acctLoginDialog() {
     ok: 'Anmelden',
     validate: async f => {
       if (!navigator.onLine) return 'Zum Anmelden brauchst du Internet.';
-      if (!/^\d{6}$/.test(f.get('pin') || '')) return T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN });
-      $('.m-form .m-error').textContent = T('Wird geprüft …');
       const login = (f.get('login') || '').trim();
-      if (!login) return 'Gib deine E-Mail-Adresse ein.';
+      if (!login) return { field: 'login', msg: 'Gib deine E-Mail-Adresse ein.' };
+      if (!/^\d{6}$/.test(f.get('pin') || '')) return { field: 'pin', msg: T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN }) };
+      $('.m-form .m-error').textContent = T('Wird geprüft …');
       try { res = await sbAccount({ action: 'login', login, pin: f.get('pin') }); } catch (err) { return err.message; }
       if (res.error) return LOGIN_ERR(res);
       const here = S.profiles.find(p => acct(p.id)?.uid === res.uid);
@@ -452,7 +682,15 @@ async function acctBringHome(res, pin) {
   toast('Daten werden geladen …');
   try {
     const [r, me] = [await sbRpc(tmp, 'get_doc'), await sbRpc(tmp, 'my_account')];
-    const doc = r?.data || null;
+    let doc = r?.data || null;
+    if (isSealed(doc)) {
+      hideToast();
+      const dk = await e2eAskPass(doc, { text: 'Dein Konto ist Ende-zu-Ende-verschlüsselt. Gib dein Verschlüsselungs-Passwort ein, damit deine Daten auf dieses Gerät kommen.' });
+      if (!dk) throw new CloudError(T('Ohne Verschlüsselungs-Passwort lassen sich deine Daten nicht laden. Melde dich noch einmal an, wenn du es zur Hand hast.'), 423);
+      patchAcct(tmp, { e2e: { dk, wk: doc.wk, kdf: doc.kdf, since: doc.since } });
+      doc = await e2eOpenWith(dk, doc);
+      toast('Daten werden geladen …');
+    }
     const pid = doc?.profile?.id || uid();
     const local = await DB.get('profiles', pid);
     const base = { uid: res.uid, handle: res.handle, login: res.login || null, ...acct(tmp), name: me?.name, color: me?.color };
@@ -576,7 +814,8 @@ function acctMenuHTML() {
     <button class="mitem" data-action="acct-handle">${T('Öffentliche ID ändern')}</button>
     <button class="mitem" data-action="acct-email"><span>${T('Anmelde-E-Mail (privat)')}<small class="msub ${a.login ? '' : 'err'}">${a.login ? esc(a.login) : T('Noch nicht festgelegt. Ohne sie kommst du auf einem neuen Gerät nicht in dein Konto.')}</small></span>${a.login ? '' : `<span class="due">${T('Nötig')}</span>`}</button>
     <button class="mitem" data-action="blocked">${T('Gesperrte Personen')}</button>
-    <button class="mitem" ${a.needLogin ? 'data-action="acct-relogin"' : 'data-action="acct-now"'}><span>${T('Abgleich')}<small class="msub ${a.lastError || a.needLogin ? 'err' : ''}" id="acct-status">${esc(acctStatusText())}</small></span></button>
+    <button class="mitem" data-action="e2e"><span>${T('Ende-zu-Ende-Verschlüsselung')}<small class="msub ${a.e2eNeed ? 'err' : ''}">${T(a.e2eNeed ? 'Passwort auf diesem Gerät nötig' : a.e2e ? 'An: Nur deine Geräte können deine Daten lesen' : 'Aus')}</small></span>${a.e2eNeed ? `<span class="due">${T('Nötig')}</span>` : ''}</button>
+    <button class="mitem" ${a.needLogin ? 'data-action="acct-relogin"' : a.e2eNeed ? 'data-action="e2e"' : 'data-action="acct-now"'}><span>${T('Abgleich')}<small class="msub ${a.lastError || a.needLogin ? 'err' : ''}" id="acct-status">${esc(acctStatusText())}</small></span></button>
   </div>`;
 }
 
@@ -1587,6 +1826,51 @@ function friendRow(f) {
 }
 
 let frFilter = 'all', frFrom = ''; // frFrom: von wo die Freunde geöffnet wurden (gm = Gemeinsam)
+// Freunde: im Reiter „Gemeinsam“ als eigener Bereich (Gruppen | Freunde), aus dem Profilmenü weiter als Fenster
+const frInline = () => frFrom === 'gm' && S.view === 'shared';
+function friendsBodyHTML() {
+  const all = friendList(), none = friendsIn(null).length;
+  if (frFilter !== 'all' && !(frFilter === 'none' && none) && !fcatById(frFilter)) frFilter = 'all';
+  // Jede Person nur einmal (A–Z), die Kategorien filtern
+  const chips = [['all', T('Alle'), all.length, ''], ...fcatList().map(c => [c.id, fcatName(c), friendsIn(c.id).length, colorOf(c.color)]).filter(([k, , n]) => n || frFilter === k), ...(none ? [['none', T('Ohne Kategorie'), none, '']] : [])];
+  return `
+    <p class="m-text">${T('Trag Personen mit ihrer öffentlichen ID ein. Beim Teilen setzt du dann nur noch Häkchen. Wer eingetragen ist, merkt davon nichts, und deine Kategorien sieht nur du.')}</p>
+    <div class="plus-list">
+      <button class="plus-item" data-action="friend-add"><span class="pi-ic">${ICON.plus}</span><span class="pi-tx"><b>${T('Freund hinzufügen')}</b><small>${T('Mit der öffentlichen ID')}</small></span></button>
+    </div>
+    ${all.length ? `<div class="fr-chips" role="group" aria-label="${T('Nach Kategorie filtern')}">${chips.map(([k, n, c, col]) => `<button type="button" class="fr-chip" data-f="${k}" aria-pressed="${frFilter === k}">${col ? `<i style="--c:${col}"></i>` : ''}<span>${esc(n)}</span><small>${c}</small></button>`).join('')}</div>` : ''}
+    ${all.length > 8 ? `<label class="field fr-search"><span class="sr">${T('Suchen')}</span><input type="search" placeholder="${T('Name oder ID suchen')}" autocomplete="off"></label>` : ''}
+    <div class="fr-list">${all.map(friendRow).join('')}</div>
+    <p class="fr-empty" hidden></p>`;
+}
+// Filter und Suche in der Liste (im Fenster oder im Reiter)
+function friendsBind(root) {
+  const all = friendList();
+  const q = $('.fr-search input', root);
+  const apply = () => {
+    const v = (q?.value || '').trim().toLowerCase();
+    let n = 0;
+    root.querySelectorAll('.fr-row').forEach(r => {
+      const f = friendById(r.dataset.id);
+      const inF = frFilter === 'all' || (frFilter === 'none' ? !f.cats.some(c => fcatById(c)) : f.cats.includes(frFilter));
+      const hit = inF && (!v || r.dataset.q.includes(v));
+      r.hidden = !hit;
+      if (hit) n++;
+    });
+    const e = $('.fr-empty', root);
+    if (!e) return;
+    e.hidden = n > 0;
+    e.textContent = T(!all.length ? 'Noch niemand in deiner Liste.' : v ? 'Niemand gefunden.' : 'In dieser Kategorie ist noch niemand. Personen fügst du unter „Kategorien“ hinzu.');
+  };
+  root.querySelectorAll('.fr-chip').forEach(b => b.addEventListener('click', () => {
+    frFilter = b.dataset.f;
+    root.querySelectorAll('.fr-chip').forEach(x => x.setAttribute('aria-pressed', x === b));
+    apply();
+  }));
+  q?.addEventListener('input', apply);
+  apply();
+}
+
 async function friendsPage() {
   const pid = S.profile.id;
   closeModal();
@@ -1595,44 +1879,14 @@ async function friendsPage() {
     if (go) acctSetupDialog();
     return;
   }
+  // Im Reiter „Gemeinsam“: den Bereich Freunde zeigen statt eines Fensters
+  if (frInline()) { GM.sec = 'friends'; store.set('hk.gmSec', 'friends'); await renderGm($('#view')); return; }
   await friendsSync(pid);
-  const all = friendList(), none = friendsIn(null).length;
-  if (frFilter !== 'all' && !(frFilter === 'none' && none) && !fcatById(frFilter)) frFilter = 'all';
-  // Jede Person nur einmal (A–Z), die Kategorien filtern
-  const chips = [['all', T('Alle'), all.length, ''], ...fcatList().map(c => [c.id, fcatName(c), friendsIn(c.id).length, colorOf(c.color)]), ...(none ? [['none', T('Ohne Kategorie'), none, '']] : [])];
   openModal(`
     <h2 class="m-title" id="fr-title">${T('Freunde')}</h2>
-    <p class="m-text">${T('Trag Personen mit ihrer öffentlichen ID ein. Beim Teilen setzt du dann nur noch Häkchen. Wer eingetragen ist, merkt davon nichts, und deine Kategorien sieht nur du.')}</p>
-    <div class="plus-list">
-      <button class="plus-item" data-action="friend-add"><span class="pi-ic">${ICON.plus}</span><span class="pi-tx"><b>${T('Freund hinzufügen')}</b><small>${T('Mit der öffentlichen ID')}</small></span></button>
-    </div>
-    ${all.length ? `<div class="fr-chips" role="group" aria-label="${T('Nach Kategorie filtern')}">${chips.map(([k, n, c, col]) => `<button type="button" class="fr-chip" data-f="${k}" aria-pressed="${frFilter === k}">${col ? `<i style="--c:${col}"></i>` : ''}<span>${esc(n)}</span><small>${c}</small></button>`).join('')}</div>` : ''}
-    ${all.length > 8 ? `<label class="field fr-search"><span class="sr">${T('Suchen')}</span><input type="search" placeholder="${T('Name oder ID suchen')}" autocomplete="off"></label>` : ''}
-    <div class="fr-list">${all.map(friendRow).join('')}</div>
-    <p class="fr-empty" hidden></p>
-    <div class="m-actions"><button class="btn soft" data-action="fcat-manage">${T('Kategorien')}</button><button class="btn primary" ${frFrom === 'gm' ? 'data-action="close-modal"' : 'data-action="profile-menu"'} data-esc>${T('Fertig')}</button></div>`, { label: 'fr-title' });
-  const q = $('.fr-search input', modalLayer);
-  const apply = () => {
-    const v = (q?.value || '').trim().toLowerCase();
-    let n = 0;
-    modalLayer.querySelectorAll('.fr-row').forEach(r => {
-      const f = friendById(r.dataset.id);
-      const inF = frFilter === 'all' || (frFilter === 'none' ? !f.cats.some(c => fcatById(c)) : f.cats.includes(frFilter));
-      const hit = inF && (!v || r.dataset.q.includes(v));
-      r.hidden = !hit;
-      if (hit) n++;
-    });
-    const e = $('.fr-empty', modalLayer);
-    e.hidden = n > 0;
-    e.textContent = T(!all.length ? 'Noch niemand in deiner Liste.' : v ? 'Niemand gefunden.' : 'In dieser Kategorie ist noch niemand. Personen fügst du unter „Kategorien“ hinzu.');
-  };
-  modalLayer.querySelectorAll('.fr-chip').forEach(b => b.addEventListener('click', () => {
-    frFilter = b.dataset.f;
-    modalLayer.querySelectorAll('.fr-chip').forEach(x => x.setAttribute('aria-pressed', x === b));
-    apply();
-  }));
-  q?.addEventListener('input', apply);
-  apply();
+    ${friendsBodyHTML()}
+    <div class="m-actions"><button class="btn soft" data-action="fcat-manage">${T('Kategorien')}</button><button class="btn primary" data-action="profile-menu" data-esc>${T('Fertig')}</button></div>`, { label: 'fr-title' });
+  friendsBind(modalLayer);
 }
 
 // Kategorien und „Darf ändern“ für eine Person (beim Hinzufügen und beim Bearbeiten gleich)
@@ -1702,7 +1956,7 @@ async function friendEdit(id) {
     if (!ok) return friendEdit(id);
     await putFriends(list => { const i = list.findIndex(x => x.id === id); if (i >= 0) list[i] = { id, del: true, updatedAt: Date.now() }; });
     friendsPage();
-    toast(T('{n} entfernt', { n: fname(f) }), async () => { await saveFriend(f); if (!modalLayer.hidden && $('#fr-title', modalLayer)) friendsPage(); });
+    toast(T('{n} entfernt', { n: fname(f) }), async () => { await saveFriend(f); if ((!modalLayer.hidden && $('#fr-title', modalLayer)) || (frInline() && GM.sec === 'friends')) friendsPage(); });
     return;
   }
   if (!fd) return friendsPage();
@@ -1777,6 +2031,7 @@ Object.assign(actions, {
   'acct-handle': () => { closeModal(); acctHandleDialog(); },
   'acct-now': async () => { const pid = S.profile.id; toast('Wird abgeglichen …'); try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Alles abgeglichen'); } catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen.'); } },
   'acct-relogin': () => { closeModal(); acctRelogin(); },
+  e2e: () => e2eDialog(),
   'acct-signout': () => { closeModal(); acctSignOut(); },
   'acct-email': () => { closeModal(); acctEmailDialog(); },
   'acct-delete': () => { closeModal(); acctDeleteDialog(); },
