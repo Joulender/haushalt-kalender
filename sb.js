@@ -1035,6 +1035,7 @@ async function acctSignOut() {
   if (!ok) return;
   await stopRec();
   closeSheet();
+  if (typeof pushOff === 'function') await pushOff(pid);
   leaving.add(pid);
   while (cloudBusy) await cloudBusy.catch(() => {});
   const keys = [acctKey(pid), tombKey(pid), pcfgKey(pid), shareKey(pid), bellKey(pid), `hk.pin.${pid}`];

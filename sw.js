@@ -1,5 +1,5 @@
 // Offline-Unterstützung: zuerst Netzwerk, sonst Cache. Dateien unter lib/ zuerst aus dem Cache.
-const CACHE = 'hk-v71';
+const CACHE = 'hk-v72';
 const SHELL = ['./', 'index.html', 'style.css', 'theme.js', 'i18n.js', 'config.js', 'db.js', 'holidays.js', 'app.js', 'sync.js', 'sb.js', 'gm.js', 'extras.js', 'extras.css', 'datenschutz.html', 'lib/leaflet.js', 'lib/leaflet.css', 'lib/world.json', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -7,7 +7,7 @@ self.addEventListener('install', e => {
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== 'hk-remind').map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', e => {
@@ -48,3 +48,28 @@ self.addEventListener('notificationclick', e => {
     return self.clients.openWindow(`./?${q}`);
   }));
 });
+
+// Erinnerung per Push: Die Nachricht ist leer. Woran erinnert wird, hat die App im Cache „hk-remind“ abgelegt.
+self.addEventListener('push', e => { e.waitUntil(remindPush()); });
+async function remindPush() {
+  const c = await caches.open('hk-remind'), now = Date.now();
+  let shownAny = false, fallback = null;
+  for (const req of await c.keys()) {
+    const d = await (await c.match(req))?.json().catch(() => null);
+    if (!d) continue;
+    fallback = fallback || d.fallback;
+    let changed = false;
+    for (const it of d.items || []) {
+      if (it.at > now + 90000 || now > it.until || d.shown?.[it.key]) continue;
+      await self.registration.showNotification(it.title, { body: it.body, tag: it.key, data: it.data, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' });
+      (d.shown ||= {})[it.key] = now;
+      changed = shownAny = true;
+    }
+    if (changed) await c.put(req, new Response(JSON.stringify(d), { headers: { 'Content-Type': 'application/json' } }));
+  }
+  // Safari verlangt zu jeder Push-Nachricht eine Mitteilung
+  if (!shownAny && !(await self.registration.getNotifications()).length) {
+    const [t, b] = fallback || ['Erinnerung', 'Öffne die App, um sie zu sehen.'];
+    await self.registration.showNotification(t, { body: b, tag: 'hk-push', icon: 'icons/icon-192.png' });
+  }
+}

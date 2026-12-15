@@ -57,10 +57,32 @@ Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: *
 |---|---|
 | `supabase/migrations/2026-12-15_gruppen_e2e.sql` | Ende-zu-Ende-Verschlüsselung für Gruppen (ab hk-v64). Ohne sie läuft die App wie bisher, nur der Schalter „Ende-zu-Ende verschlüsseln“ erscheint nicht. |
 | `supabase/migrations/2026-12-15b_gruppen_verlauf.sql` | Pro Mitglied einstellbar, ob es ältere Beiträge sieht (ab hk-v69). Nach der Migration darüber einspielen. Ohne sie sehen neue Mitglieder wie bisher alles. |
-| `supabase/migrations/2026-12-15c_indizes_und_rechte.sql` | 9 fehlende Indizes (schneller bei vielen Gruppen und Einträgen) und `g_files_gone` nur noch für Gruppenmitglieder. **Nach** der Gruppen-E2E-Datei einspielen. |
-| `supabase/migrations/2026-12-15d_geraete.sql` | Übersicht „Angemeldete Geräte“ mit Abmelden einzelner Geräte (ab hk-v71). Nach den Dateien darüber einspielen. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
+| `supabase/migrations/2026-12-15c_push.sql` | Erinnerungen bei geschlossener App (ab hk-v71). Danach die Schritte unter „Erinnerungen per Push“. Ohne sie kommen Erinnerungen nur bei offener App. |
+| `supabase/migrations/2026-12-15d_indizes_und_rechte.sql` | 9 fehlende Indizes (schneller bei vielen Gruppen und Einträgen) und `g_files_gone` nur noch für Gruppenmitglieder. **Nach** der Gruppen-E2E-Datei einspielen. |
+| `supabase/migrations/2026-12-15e_geraete.sql` | Übersicht „Angemeldete Geräte“ mit Abmelden einzelner Geräte (ab hk-v72). Nach den Dateien darüber einspielen. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
 
-Reihenfolge: genau wie in der Tabelle (die Buchstaben b, c, d im Dateinamen).
+Reihenfolge: genau wie in der Tabelle (die Buchstaben b, c, d, e im Dateinamen).
+
+## Erinnerungen per Push (einmalig)
+
+Der Server schickt zur Uhrzeit eine leere Push-Nachricht; was angezeigt wird, steht nur auf dem Gerät.
+
+1. Schlüsselpaar erzeugen (auf einem Computer mit Node): `npx web-push generate-vapid-keys`
+2. **Edge Functions → Secrets**: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` (aus Schritt 1), `VAPID_SUBJECT` (z. B. `https://joulender.github.io`), `CRON_SECRET` (eine lange Zufallszeichenfolge).
+3. Funktion bereitstellen, ohne JWT-Prüfung: `supabase functions deploy push --no-verify-jwt`
+4. **Database → Extensions**: `pg_cron` und `pg_net` einschalten. Dann im SQL Editor (Projekt-Adresse und CRON_SECRET einsetzen):
+
+```sql
+select cron.schedule('hk-push', '* * * * *', $$
+  select net.http_post(
+    url := 'https://DEIN-PROJEKT.supabase.co/functions/v1/push',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', 'DEIN-CRON-SECRET'),
+    body := '{}'::jsonb)
+$$);
+```
+
+5. Den öffentlichen Schlüssel aus Schritt 1 in `config.js` bei `vapid` eintragen.
+
 
 ## Server-Funktion `account`: erlaubte Adressen
 
@@ -68,11 +90,11 @@ Die Funktion antwortet Browsern nur noch, wenn die App von `https://joulender.gi
 
 ## Server-Funktion `ics`: Kalender-Abos
 
-Für „Kalender abonnieren“ (ab hk-v71) holt die Funktion `supabase/functions/ics` den Kalender-Link ab, weil die App selbst aus Sicherheitsgründen keine fremden Server abfragt. Bereitstellen wie `account` (**Edge Functions → Deploy new function**, Name `ics`, Inhalt von `index.ts`). Sie braucht keine eigenen Secrets (`ALLOWED_ORIGINS` gilt auch hier), speichert nichts und nimmt nur Anfragen angemeldeter Konten an: nur `https`, keine IP-Adressen oder internen Namen, höchstens 3 MB, 10 Sekunden, 3 Weiterleitungen.
+Für „Kalender abonnieren“ (ab hk-v72) holt die Funktion `supabase/functions/ics` den Kalender-Link ab, weil die App selbst aus Sicherheitsgründen keine fremden Server abfragt. Bereitstellen wie `account` (**Edge Functions → Deploy new function**, Name `ics`, Inhalt von `index.ts`). Sie braucht keine eigenen Secrets (`ALLOWED_ORIGINS` gilt auch hier), speichert nichts und nimmt nur Anfragen angemeldeter Konten an: nur `https`, keine IP-Adressen oder internen Namen, höchstens 3 MB, 10 Sekunden, 3 Weiterleitungen.
 
 ## Echtzeit-Abgleich
 
-Ab hk-v71 nutzt die App Supabase Realtime (Broadcast), nur für ein inhaltsloses „Klopfzeichen“: Ändert ein anderes Gerät oder ein Gruppenmitglied etwas, gleicht die App sofort ab statt beim nächsten Öffnen. Dafür muss nichts eingerichtet werden; Realtime ist im Gratis-Plan enthalten; ein Haushalt braucht davon nur einen winzigen Teil. Ist Realtime aus, läuft alles wie bisher.
+Ab hk-v72 nutzt die App Supabase Realtime (Broadcast), nur für ein inhaltsloses „Klopfzeichen“: Ändert ein anderes Gerät oder ein Gruppenmitglied etwas, gleicht die App sofort ab statt beim nächsten Öffnen. Dafür muss nichts eingerichtet werden; Realtime ist im Gratis-Plan enthalten; ein Haushalt braucht davon nur einen winzigen Teil. Ist Realtime aus, läuft alles wie bisher.
 
 ## Automatische Tests
 
