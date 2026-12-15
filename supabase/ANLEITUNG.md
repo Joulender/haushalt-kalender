@@ -68,15 +68,17 @@ Reihenfolge: genau wie in der Tabelle (die Buchstaben b, c, d, e im Dateinamen).
 Der Server schickt zur Uhrzeit eine leere Push-Nachricht; was angezeigt wird, steht nur auf dem Gerät.
 
 1. Schlüsselpaar erzeugen (auf einem Computer mit Node): `npx web-push generate-vapid-keys`
-2. **Edge Functions → Secrets**: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` (aus Schritt 1), `VAPID_SUBJECT` (z. B. `https://joulender.github.io`), `CRON_SECRET` (eine lange Zufallszeichenfolge).
+2. Schlüssel ablegen, im SQL Editor (Werte aus Schritt 1; das Cron-Geheimnis erzeugt die Datenbank selbst):
+   `insert into push_cfg (vapid_public, vapid_private, cron_secret) values ('ÖFFENTLICH', 'PRIVAT', encode(extensions.gen_random_bytes(32), 'hex'));`
+   Alternativ als **Edge Functions → Secrets** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `CRON_SECRET`; dann gelten die Secrets.
 3. Funktion bereitstellen, ohne JWT-Prüfung: `supabase functions deploy push --no-verify-jwt`
-4. **Database → Extensions**: `pg_cron` und `pg_net` einschalten. Dann im SQL Editor (Projekt-Adresse und CRON_SECRET einsetzen):
+4. **Database → Extensions**: `pg_cron` und `pg_net` einschalten. Dann im SQL Editor (Projekt-Adresse einsetzen):
 
 ```sql
 select cron.schedule('hk-push', '* * * * *', $$
   select net.http_post(
     url := 'https://DEIN-PROJEKT.supabase.co/functions/v1/push',
-    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', 'DEIN-CRON-SECRET'),
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', (select cron_secret from public.push_cfg where id)),
     body := '{}'::jsonb)
 $$);
 ```

@@ -7,6 +7,6 @@ const SB_CFG = {
   url: 'https://tmmwlbpbymqhikdrninu.supabase.co',
   key: 'sb_publishable_4tDkDbNNQf9APJTjzdWITQ_e2fnSXjC',
   // Öffentlicher VAPID-Schlüssel für Erinnerungen per Push (darf öffentlich sein). Leer: Erinnerungen nur bei offener App.
-  vapid: '',
+  vapid: 'BD13stED_BQKV1sGS4PHVXfsGp2GMILVAWDla2Miazy9_AO1UVQlL8iTusvMPk5bF6ieCIJuZh6KZheKKAwjZvQ',
 };
 

@@ -5,6 +5,7 @@
 // Benötigte Secrets (Edge Functions → Secrets): VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY (beide base64url, wie von
 // „npx web-push generate-vapid-keys“), VAPID_SUBJECT (z. B. mailto:… oder https://joulender.github.io), CRON_SECRET.
 // Bereitstellen ohne JWT-Prüfung (--no-verify-jwt): Der Minutentakt schickt stattdessen den Header x-cron-secret.
+// Fehlen die Secrets, liest die Funktion dieselben Werte aus der Tabelle push_cfg (nur service_role, siehe ANLEITUNG.md).
 
 const env = (k: string) => (globalThis as any).Deno?.env.get(k) ?? (globalThis as any).process?.env[k] ?? '';
 
@@ -46,11 +47,21 @@ async function rpc(fn: string, args: unknown = {}) {
   return t ? JSON.parse(t) : null;
 }
 
+let cfgCache: Record<string, string> | null = null;
+async function cfg() {
+  if (env('CRON_SECRET') && env('VAPID_PRIVATE_KEY')) {
+    return { secret: env('CRON_SECRET'), pub: env('VAPID_PUBLIC_KEY'), priv: env('VAPID_PRIVATE_KEY'), sub: env('VAPID_SUBJECT') };
+  }
+  if (!cfgCache) cfgCache = (await rpc('push_cfg')) || {};
+  return cfgCache!;
+}
+
 export async function handle(req: Request) {
   if (req.method !== 'POST') return new Response('', { status: 405 });
-  const secret = env('CRON_SECRET');
+  const c = await cfg().catch(() => ({} as Record<string, string>));
+  const secret = c.secret || '';
   if (!secret || !same(req.headers.get('x-cron-secret') || '', secret)) return new Response('', { status: 401 });
-  const pub = env('VAPID_PUBLIC_KEY'), priv = env('VAPID_PRIVATE_KEY'), sub = env('VAPID_SUBJECT') || 'https://joulender.github.io';
+  const pub = c.pub, priv = c.priv, sub = c.sub || 'https://joulender.github.io';
   const list: string[] = (await rpc('push_due')) || [];
   let sent = 0, gone = 0, failed = 0;
   await Promise.all(list.map(async endpoint => {
