@@ -2430,3 +2430,17 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 .gm-e2e { align-items: flex-start; }
 .gm-e2e span { display: flex; flex-direction: column; gap: 2px; }
 .gm-e2e small { color: var(--ink-2); font-size: 13px; line-height: 1.4; }
+
+/* Termin: Ganztägig, Von/Bis und Beginn/Ende (hk-v65) */
+.allday-row { margin: 2px 0 8px; }
+.allday-row b { font-weight: 600; }
+form:has([name=ntype][value=event]:checked) .first-date .dates .r-end { display: flex; }
+form:has([name=ntype][value=event]:checked) .first-date .times.k-day { display: flex; }
+form:has([name=ntype][value=event]:checked):has([name=allday]:checked) .first-date .times { display: none; }
+.ev-when .dates .field, .ev-when .times .field { flex: 1 1 140px; }
+.ev-when:has([name=eall]:checked) .times { display: none; }
+.np-form > .np-time { margin-bottom: 4px; }
+form:has([name=ntype][value=event]:checked) .allday-row.only-event { display: flex; }
+.ev-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; }
+.ev-tools .btn svg { width: 16px; height: 16px; }
+.btn.danger-t { color: var(--danger, #c0392b); }
