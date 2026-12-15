@@ -1517,9 +1517,7 @@ textarea.lt-off { display: none; }
 
 /* Ausgewählter Tag: Zahl im dunklen Kreis (heute bleibt grün) */
 .day.sel, .wrow.sel { background: var(--surface); }
-.day.sel:not(.today) .num { background: var(--ink); color: var(--surface); box-shadow: none; }
-.wrow.sel { box-shadow: inset 3px 0 0 var(--ink); }
-.wrow.sel.today { box-shadow: inset 3px 0 0 var(--accent-fill); }
+.day.sel:not(.today) .num, .wrow.sel:not(.today) .wn { background: var(--ink); color: var(--surface); box-shadow: none; }
 
 /* Liste des gewählten Tages unter dem Monat; ab Tabletbreite daneben */
 .cal-split { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
