@@ -652,7 +652,8 @@ function movedHintHTML() {
 
 function installHintHTML() {
   if (isOldHome()) return movedHintHTML();
-  if (!isIOS() || isStandalone()) return '';
+  // Der iPhone-Hinweis steht nur im Kalender, nicht auf jedem Reiter
+  if (!isIOS() || isStandalone() || S.view !== 'calendar') return '';
   if (Date.now() - store.get('hk.hintHidden', 0) < 14 * 86400000) return '';
   return `<aside class="install-hint">
     <p>${T('<b>Wichtig:</b> Füge die App über <b>Teilen</b> und dann <b>„Zum Home-Bildschirm“</b> hinzu und öffne sie nur von dort. Im Safari-Tab speichert das iPhone deine Daten getrennt und kann sie nach einiger Zeit löschen.')}</p>
@@ -4264,12 +4265,12 @@ const mapsName = (a = mapsApp()) => (a === 'apple' ? T('Apple Karten') : MAPS_AP
 const ll = l => `${l.lat.toFixed(6)},${l.lon.toFixed(6)}`;
 const routeUrl = l => ({
   apple: `https://maps.apple.com/?daddr=${ll(l)}&q=${encodeURIComponent(l.name || '')}`,
-  waze: `https://waze.com/ul?ll=${ll(l)}&navigate=yes`,
+  waze: `https://waze.com/ul?ll=${ll(l)}${l.name ? `&q=${encodeURIComponent(l.name)}` : ''}&navigate=yes`,
   osm: `https://www.openstreetmap.org/directions?to=${ll(l)}`,
 })[mapsApp()] || `https://www.google.com/maps/dir/?api=1&destination=${ll(l)}`;
 const mapsUrl = l => ({
   apple: `https://maps.apple.com/?ll=${ll(l)}&q=${encodeURIComponent(l.name || '')}`,
-  waze: `https://waze.com/ul?ll=${ll(l)}`,
+  waze: `https://waze.com/ul?ll=${ll(l)}${l.name ? `&q=${encodeURIComponent(l.name)}` : ''}`,
   osm: `https://www.openstreetmap.org/?mlat=${l.lat.toFixed(6)}&mlon=${l.lon.toFixed(6)}#map=17/${ll(l).replace(',', '/')}`,
 })[mapsApp()] || gmapsUrl(l);
 const mapsOpenLabel = () => T('In {a} öffnen', { a: mapsName() });
