@@ -1724,4 +1724,12 @@ const EN = {
   "Kopieren ging nicht. Markier den Schlüssel und kopier ihn selbst.": "Copying didn’t work. Select the key and copy it yourself.",
   "Neuer Wiederherstellungsschlüssel": "New recovery key",
   "Wiederherstellungsschlüssel erstellen": "Create recovery key",
+  "sieht Beiträge ab dem Beitritt": "sees posts from joining on",
+  "Ältere Beiträge sehen": "See earlier posts",
+  "Auch, was vor dem Beitritt geschrieben wurde": "Including what was written before joining",
+  "{n} darf ältere Beiträge sehen": "{n} may see earlier posts",
+  "Neue sehen auch, was vor ihrem Beitritt geschrieben wurde. Aus: nur Beiträge ab dem Beitritt. Lässt sich pro Person im Gruppenmenü ändern.": "New members also see what was written before they joined. Off: only posts from joining on. Can be changed per person in the group menu.",
+  "Das geht erst, wenn der Server aktualisiert ist.": "This works once the server has been updated.",
+  "{n} sieht jetzt auch ältere Beiträge": "{n} now also sees earlier posts",
+  "{n} sieht nur noch Beiträge ab dem Beitritt": "{n} now only sees posts from joining on",
 };

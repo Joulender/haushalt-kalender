@@ -56,3 +56,4 @@ Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: *
 | Datei | Wofür |
 |---|---|
 | `supabase/migrations/2026-12-15_gruppen_e2e.sql` | Ende-zu-Ende-Verschlüsselung für Gruppen (ab hk-v64). Ohne sie läuft die App wie bisher, nur der Schalter „Ende-zu-Ende verschlüsseln“ erscheint nicht. |
+| `supabase/migrations/2026-12-15b_gruppen_verlauf.sql` | Pro Mitglied einstellbar, ob es ältere Beiträge sieht (ab hk-v69). Nach der Migration darüber einspielen. Ohne sie sehen neue Mitglieder wie bisher alles. |
