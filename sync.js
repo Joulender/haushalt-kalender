@@ -592,7 +592,12 @@ window.addEventListener('online', () => cloudSoon(1000));
 let cloudHiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { cloudHiddenAt = Date.now(); cloudFlush(); }
-  else if (cloudHiddenAt && Date.now() - cloudHiddenAt > 60000) cloudSoon(800);
+  else if (cloudHiddenAt && Date.now() - cloudHiddenAt > 60000) {
+    // Sperrt sich die App gleich (PIN, länger als AUTO_LOCK_MS weg), gleicht erst das Entsperren ab – sonst liefe es doppelt
+    const p = S.profile;
+    if (p?.pin && !stays(p.id) && Date.now() - cloudHiddenAt > AUTO_LOCK_MS) return;
+    cloudSoon(800);
+  }
 });
 window.addEventListener('pagehide', cloudFlush);
 // Solange die App offen ist: alle 10 Minuten abgleichen

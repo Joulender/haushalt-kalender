@@ -276,12 +276,12 @@ function wireIdMode() {
 
 function acctFieldsError(fd) {
   const pin = fd.get('pin') || '', pin2 = fd.get('pin2') || '';
-  if (!new RegExp(`^\\d{${PIN_LEN}}$`).test(pin)) return T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN });
-  if (pin !== pin2) return 'Die beiden PINs stimmen nicht überein.';
-  const em = emailError(emailNorm(fd.get('email')));
-  if (em) return em;
-  if (fd.get('idmode') === 'own') { const e = handleError((fd.get('handle') || '').trim()); if (e) return e; }
-  if (!(fd.get('code') || '').trim()) return 'Gib den Familien-Code ein.';
+  // Fehler stehen direkt am betroffenen Feld ({ field, msg }), nicht unten im Fenster
+  if (!new RegExp(`^\\d{${PIN_LEN}}$`).test(pin)) return { field: 'pin', msg: T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN }) };
+  if (pin !== pin2) return { field: 'pin2', msg: 'Die beiden PINs stimmen nicht überein.' };
+  if (fd.has('email')) { const em = emailError(emailNorm(fd.get('email'))); if (em) return { field: 'email', msg: em }; }
+  if (fd.get('idmode') === 'own') { const e = handleError((fd.get('handle') || '').trim()); if (e) return { field: 'handle', msg: e }; }
+  if (!(fd.get('code') || '').trim()) return { field: 'code', msg: 'Gib den Familien-Code ein.' };
   return '';
 }
 
@@ -295,6 +295,8 @@ const REG_ERR = {
   pin: 'Die PIN muss aus genau 6 Ziffern bestehen.',
   codelocked: 'Zu viele falsche Familien-Codes. Neue Konten lassen sich erst in einer Stunde wieder anlegen.',
 };
+// Zu welchem Feld gehört eine Server-Antwort beim Anlegen? Ohne Eintrag steht sie unten im Fenster.
+const REG_FIELD = { code: 'code', codelocked: 'code', taken: 'handle', invalid: 'handle', email: 'email', emailtaken: 'email', pin: 'pin' };
 
 let regBusy = false;
 async function register(fd, name, color) {
@@ -307,7 +309,13 @@ async function registerInner(fd, name, color) {
   $('.m-form .m-error').textContent = T('Konto wird angelegt …');
   try {
     const r = await sbAccount({ action: 'register', code: fd.get('code').trim(), pin: fd.get('pin'), email: emailNorm(fd.get('email')), handle: fd.get('idmode') === 'own' ? fd.get('handle').trim() : '', name, color });
-    if (r.error) return { error: T(REG_ERR[r.error] || 'Das Konto ließ sich nicht anlegen. Versuch es gleich noch einmal.') };
+    if (r.error) {
+      const msg = T(REG_ERR[r.error] || 'Das Konto ließ sich nicht anlegen. Versuch es gleich noch einmal.');
+      const field = REG_FIELD[r.error];
+      // Ist das Feld gerade nicht sichtbar (eigene ID nicht gewählt), bleibt die Meldung unten
+      const shown = field && !(field === 'handle' && fd.get('idmode') !== 'own');
+      return { error: shown ? { field, msg } : msg };
+    }
     return r;
   } catch (err) { return { error: err.message }; }
 }
@@ -320,7 +328,7 @@ async function newAccountDialog() {
     body: profileForm(null, { noPin: true }) + acctFields(),
     ok: 'Konto anlegen',
     validate: async fd => {
-      if (!fd.get('name').trim()) return 'Gib einen Namen ein.';
+      if (!fd.get('name').trim()) return { field: 'name', msg: 'Gib einen Namen ein.' };
       const e = acctFieldsError(fd);
       if (e) return e;
       const r = await register(fd, fd.get('name').trim(), fd.get('color'));
@@ -355,7 +363,7 @@ async function acctSetupDialog() {
       if (oldLen) {
         let ok = false;
         try { ok = await checkPin(p, fd.get('oldpin') || ''); } catch { return 'Die PIN kann hier nicht geprüft werden.'; }
-        if (!ok) return 'Die aktuelle PIN stimmt nicht.';
+        if (!ok) return { field: 'oldpin', msg: 'Die aktuelle PIN stimmt nicht.' };
       }
       const e = acctFieldsError(fd);
       if (e) return e;
@@ -430,10 +438,10 @@ async function acctLoginDialog() {
     ok: 'Anmelden',
     validate: async f => {
       if (!navigator.onLine) return 'Zum Anmelden brauchst du Internet.';
-      if (!/^\d{6}$/.test(f.get('pin') || '')) return T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN });
-      $('.m-form .m-error').textContent = T('Wird geprüft …');
       const login = (f.get('login') || '').trim();
-      if (!login) return 'Gib deine E-Mail-Adresse ein.';
+      if (!login) return { field: 'login', msg: 'Gib deine E-Mail-Adresse ein.' };
+      if (!/^\d{6}$/.test(f.get('pin') || '')) return { field: 'pin', msg: T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN }) };
+      $('.m-form .m-error').textContent = T('Wird geprüft …');
       try { res = await sbAccount({ action: 'login', login, pin: f.get('pin') }); } catch (err) { return err.message; }
       if (res.error) return LOGIN_ERR(res);
       const here = S.profiles.find(p => acct(p.id)?.uid === res.uid);
