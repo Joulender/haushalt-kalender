@@ -1733,4 +1733,6 @@ const EN = {
   "{n} sieht jetzt auch ältere Beiträge": "{n} now also sees earlier posts",
   "{n} sieht nur noch Beiträge ab dem Beitritt": "{n} now only sees posts from joining on",
   "Zur selben Zeit: {l}": "At the same time: {l}",
+  "Gilt für dich auf diesem Gerät, auch wenn die App zu ist. Ganztägige Termine erinnern um 9:00.": "Applies to you on this device, even when the app is closed. All-day events remind you at 9:00.",
+  "Öffne die App, um sie zu sehen.": "Open the app to see it.",
 };

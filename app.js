@@ -3350,7 +3350,7 @@ function remindHelp() {
   if (isIOS() && !isStandalone()) return T('Auf dem iPhone kommen Erinnerungen nur, wenn die App zum Home-Bildschirm hinzugefügt ist (Teilen → „Zum Home-Bildschirm“).');
   if (!('Notification' in window)) return T('Dieser Browser kann keine Mitteilungen zeigen. Die Erinnerung erscheint dann in der App.');
   if (Notification.permission === 'denied') return T('Mitteilungen sind für diese App ausgeschaltet. Die Erinnerung erscheint dann nur in der App. Erlauben kannst du sie in den Einstellungen des Browsers.');
-  return T('Gilt für dich auf diesem Gerät. Ganztägige Termine erinnern um 9:00.');
+  return T(pushOn() ? 'Gilt für dich auf diesem Gerät, auch wenn die App zu ist. Ganztägige Termine erinnern um 9:00.' : 'Gilt für dich auf diesem Gerät. Ganztägige Termine erinnern um 9:00.');
 }
 function remindField(n) {
   const cur = remindOf(n);
@@ -3407,13 +3407,20 @@ function remindList(now = Date.now()) {
 }
 const remindDoneKey = () => `hk.remindDone.${S.profile?.id}`;
 let remindT = null;
-function remindSoon() {
+async function remindSoon() {
   clearTimeout(remindT);
   if (!S.profile || S.screen !== 'app') return;
+  const pid = S.profile.id;
+  // Was der Service Worker per Push schon gezeigt hat, nicht noch einmal
+  const shown = await remindShown(pid);
+  if (S.profile?.id !== pid) return;
+  clearTimeout(remindT);
   const now = Date.now();
   const done = store.get(remindDoneKey(), {}) || {};
   const list = remindList(now);
-  for (const r of list) if (r.at <= now && !done[r.key]) { done[r.key] = now; remindFire(r); }
+  for (const r of list) if (r.at <= now && !done[r.key]) { done[r.key] = now; if (!shown[r.key]) remindFire(r); }
+  remindStore(pid, list).catch(() => {});
+  pushSoon(pid, list);
   // Gemerktes nach 10 Tagen vergessen
   for (const k of Object.keys(done)) if (now - done[k] > 10 * 86400000) delete done[k];
   store.set(remindDoneKey(), done);
@@ -3421,9 +3428,9 @@ function remindSoon() {
   // Höchstens eine Stunde warten (Mitternacht, neue Termine von anderen Geräten)
   remindT = setTimeout(remindSoon, Math.min(next ? next.at - now + 500 : 3600000, 3600000));
 }
-function remindWhen(r) {
+function remindWhen(r, abs = false) {
   const ds = r.x.date, today = todayIso();
-  const day = ds === today ? T('Heute') : ds === iso(addDays(new Date(), 1)) ? T('Morgen') : fmtDayShort(ds);
+  const day = abs ? fmtDayShort(ds) : ds === today ? T('Heute') : ds === iso(addDays(new Date(), 1)) ? T('Morgen') : fmtDayShort(ds);
   return r.t ? `${day}, ${fmtTime(r.t)}` : `${day}, ${T('ganztägig')}`;
 }
 async function remindFire(r) {
@@ -3438,6 +3445,64 @@ async function remindFire(r) {
   }
   if (!document.hidden) toastAct(`${title} · ${body}`, 'Öffnen', () => openNotePage({ noteId: r.n.id, entryId: r.x.id }));
 }
+// Bei geschlossener App: Der Server kennt nur die Zeitpunkte (push_put) und schickt dann eine leere Push-Nachricht.
+// Was angezeigt wird, legt die App hier für ihren Service Worker ab (Cache „hk-remind“, nur auf diesem Gerät).
+// Profile mit PIN zeigen dort nur „Erinnerung“ statt des Titels.
+const REMIND_CACHE = 'hk-remind';
+const remindUrl = pid => new URL(`__hk_remind/${encodeURIComponent(pid)}`, location.href).href;
+async function remindCacheGet(pid) {
+  if (!('caches' in window)) return null;
+  try { return await (await (await caches.open(REMIND_CACHE)).match(remindUrl(pid)))?.json() ?? null; } catch { return null; }
+}
+async function remindShown(pid) { return (await remindCacheGet(pid))?.shown || {}; }
+async function remindStore(pid, list) {
+  if (!('caches' in window)) return;
+  const old = await remindCacheGet(pid);
+  const now = Date.now(), shown = old?.shown || {};
+  for (const k of Object.keys(shown)) if (now - shown[k] > 10 * 86400000) delete shown[k];
+  const priv = !!S.profile?.pin;
+  const items = list.map(r => ({ at: r.at, until: r.until, key: r.key, title: priv ? T('Erinnerung') : r.n.title, body: remindWhen(r, true), data: { pid, noteId: r.n.id, eid: r.x.id, date: r.x.date } }));
+  const doc = { items, shown, fallback: [T('Erinnerung'), T('Öffne die App, um sie zu sehen.')] };
+  if (old && JSON.stringify(old) === JSON.stringify(doc)) return;
+  await (await caches.open(REMIND_CACHE)).put(remindUrl(pid), new Response(JSON.stringify(doc), { headers: { 'Content-Type': 'application/json' } }));
+}
+const pushKey = () => (typeof SB_CFG !== 'undefined' && SB_CFG.vapid) || '';
+const pushOn = () => !!pushKey() && typeof acct === 'function' && !!acct(S.profile?.id) && 'PushManager' in window && 'serviceWorker' in navigator;
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+let pushT = null;
+function pushSoon(pid, list) {
+  clearTimeout(pushT);
+  pushT = setTimeout(() => pushSync(pid, list).catch(e => { console.warn('Push', e); store.set(`hk.pushErrAt.${pid}`, Date.now()); }), 1500);
+}
+async function pushSync(pid, list) {
+  if (!pushOn() || !notifyOk() || S.profile?.id !== pid) return;
+  // Server ohne Push (Migration fehlt) oder kein Netz: höchstens alle 6 Stunden erneut versuchen
+  if (Date.now() - (store.get(`hk.pushErrAt.${pid}`, 0) || 0) < 6 * 3600e3) return;
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (!reg?.pushManager) return;
+  const key = unb64u(pushKey());
+  let sub = await reg.pushManager.getSubscription();
+  const subKey = sub?.options?.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+  if (sub && subKey && subKey.join() !== key.join()) { await sub.unsubscribe(); sub = null; }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  const now = Date.now();
+  const times = [...new Set(list.filter(r => r.at > now).map(r => new Date(Math.floor(r.at / 60000) * 60000).toISOString()))].slice(0, 200);
+  let dev = store.get(`hk.pushDev.${pid}`, null);
+  if (!dev) { dev = uid(); store.set(`hk.pushDev.${pid}`, dev); }
+  const hash = `${sub.endpoint}|${times.join(',')}`;
+  if (store.get(`hk.pushHash.${pid}`, '') === hash) return;
+  const r = await sbRpc(pid, 'push_put', { p_device: dev, p_endpoint: sub.endpoint, p_times: times });
+  if (r?.error) throw new Error(r.error);
+  store.set(`hk.pushHash.${pid}`, hash);
+}
+// Abmelden: Der Server vergisst dieses Gerät
+async function pushOff(pid) {
+  const dev = store.get(`hk.pushDev.${pid}`, null);
+  if (dev && typeof sbRpc === 'function') await sbRpc(pid, 'push_put', { p_device: dev, p_endpoint: null, p_times: [] }).catch(() => {});
+  ['pushDev', 'pushHash', 'pushErrAt'].forEach(k => store.del(`hk.${k}.${pid}`));
+  if ('caches' in window) await (await caches.open(REMIND_CACHE)).delete(remindUrl(pid)).catch(() => {});
+}
+
 // Tipp auf die Mitteilung: Eintrag öffnen (die App war offen oder wird mit ?open= gestartet)
 function remindOpen(d) {
   if (!d || !S.profile || d.pid !== S.profile.id || S.screen !== 'app' || !noteById(d.noteId)) return;
