@@ -316,3 +316,151 @@ Object.assign(actions, {
 const extrasMenuHTML = () => `
         <button class="mitem" data-action="my-data"><span>${T('Alle meine Daten herunterladen')}<small class="msub">${T('Konto, Freunde, Gruppenbeiträge, Termine, Tagebuch und Fotos als ZIP')}</small></span></button>
         <button class="mitem" data-action="feedback"><span>${T('Problem melden')}<small class="msub">${T('Optional mit Fehlerprotokoll, ohne deine Inhalte')}</small></span></button>`;
+
+// Englische Texte der Zusatzfunktionen
+if (typeof EN === 'object') Object.assign(EN, {
+  '(ohne Beschreibung)': '(no description)',
+  'Alle Haken zurücksetzen': 'Uncheck all',
+  'Alle Haken zurückgesetzt': 'All items unchecked',
+  'Alle meine Daten herunterladen': 'Download all my data',
+  'Andere Person …': 'Someone else …',
+  'Auf dem Server liegen außerdem nur verschlüsselte Kopien dieser Daten (Online-Sicherung) und die Konto-Angaben oben.': 'Apart from this, the server only holds encrypted copies of this data (online backup) and the account details above.',
+  'Bisher keine Fehler aufgezeichnet.': 'No errors recorded so far.',
+  'Bitte den Text unten markieren und kopieren.': 'Please select and copy the text below.',
+  'Das Zusammenstellen hat nicht geklappt. Versuch es noch einmal.': 'Putting your data together didn’t work. Please try again.',
+  'Deine Daten aus dem Haushalt-Kalender, Stand {d}.': 'Your data from Haushalt-Kalender, as of {d}.',
+  'Deine Daten sind gespeichert': 'Your data has been saved',
+  'Deine Daten werden zusammengestellt …': 'Putting your data together …',
+  'E-Mail schreiben': 'Write email',
+  'Fehlerprotokoll': 'Error log',
+  'Fehlerprotokoll gelöscht': 'Error log deleted',
+  'Fehlerprotokoll mitschicken': 'Include error log',
+  'Gruppe': 'Group',
+  'Haushalt-Kalender: Problem': 'Haushalt-Kalender: problem',
+  'Ich': 'Me',
+  'Konto, Freunde, Gruppenbeiträge, Termine, Tagebuch und Fotos als ZIP': 'Account, friends, group posts, events, journal and photos as a ZIP',
+  'Kopiert. Füge die Meldung in eine Nachricht an uns ein.': 'Copied. Paste the report into a message to us.',
+  'Meine Daten': 'My data',
+  'Mindestens 2 Buchstaben': 'At least 2 letters',
+  'Name der Person': 'Name of the person',
+  'Name, z. B. Oma': 'Name, e.g. Grandma',
+  'Nichts gefunden': 'Nothing found',
+  'Niemand Bestimmtes': 'Nobody in particular',
+  'Nur Einträge dieser Person zeigen': 'Only show entries for this person',
+  'Nur ich': 'Only me',
+  'Nächstes Mal {d}': 'Next time {d}',
+  'Optional mit Fehlerprotokoll, ohne deine Inhalte': 'Optionally with error log, without your content',
+  'Problem melden': 'Report a problem',
+  'Protokoll ansehen': 'Show log',
+  'Protokoll löschen': 'Delete log',
+  'Seite in {g}': 'Page in {g}',
+  'Suchen': 'Search',
+  'Teilen oder kopieren': 'Share or copy',
+  'Termine, Notizen, Tagebuch …': 'Events, notes, journal …',
+  'Was ist passiert?': 'What happened?',
+  'Wer ist dran?': 'Whose turn is it?',
+  'Wer:': 'Who:',
+  'Zuletzt {d}': 'Last {d}',
+  '1 Treffer': '1 result',
+  '{n} Treffer': '{n} results',
+  'gruppen-eigene-beitraege.json: deine eigenen Beiträge und Seiten in Gruppen (Fotos der Gruppen sichert „Gruppe als ZIP sichern“).': 'gruppen-eigene-beitraege.json: your own posts and pages in groups (group photos are saved via “Save group as ZIP”).',
+  'kalender-notizen-tagebuch.json: alle Termine, Aufgaben, Notizen und das Tagebuch. Lässt sich in der App über „Backup-Datei wiederherstellen“ einlesen.': 'kalender-notizen-tagebuch.json: all events, tasks, notes and the journal. Can be restored in the app via “Restore backup file”.',
+  'konto.json: Profil, Konto (öffentliche ID, Anmelde-E-Mail), Freunde, gesperrte Personen, Gruppen.': 'konto.json: profile, account (public ID, sign-in email), friends, blocked people, groups.',
+  'medien/: deine Fotos und Sprachmemos.': 'medien/: your photos and voice memos.',
+  'z. B. Beim Speichern eines Termins kam eine Fehlermeldung.': 'e.g. An error appeared when saving an event.',
+  '{n} technische Meldungen, ohne Termine, Notizen oder Tagebuch.': '{n} technical messages, without events, notes or journal.',
+});
+
+/* ---------- Angemeldete Geräte ---------- */
+// Jede Installation hat eine zufällige Geräte-ID (gilt für alle Profile auf diesem Gerät) und einen groben Namen.
+// Abmelden eines anderen Geräts: Es meldet sich beim nächsten Kontakt selbst ab, seine Gruppenschlüssel sind sofort weg.
+// „Alle anderen abmelden“ beendet zusätzlich sofort alle anderen Sitzungen auf dem Server.
+const devId = () => { let d = store.get('hk.devId', null); if (!d) { d = uid(); store.set('hk.devId', d); } return d; };
+function devLabel() {
+  const ua = navigator.userAgent, pf = navigator.userAgentData?.platform || '';
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua + pf) ? 'Mac' : /Win/.test(ua + pf) ? 'Windows' : /Linux|CrOS/.test(ua + pf) ? 'Linux' : T('Gerät');
+  const br = /Edg\//.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : '';
+  const app = matchMedia('(display-mode: standalone)').matches || navigator.standalone ? ` (${T('App')})` : '';
+  return `${os}${br ? ` · ${br}` : ''}${app}`;
+}
+const devSeenKey = pid => `hk.devSeen.${pid}`;
+async function devSeen(force = false) {
+  const p = S.profile;
+  if (!p || S.screen !== 'app' || !navigator.onLine || typeof acct !== 'function' || !acct(p.id) || acct(p.id).needLogin) return;
+  if (!force && Date.now() - store.get(devSeenKey(p.id), 0) < 3600000) return;
+  store.set(devSeenKey(p.id), Date.now());
+  const gk = typeof GK !== 'undefined' && GK.pid === p.id ? GK.me?.dev || null : null;
+  let r;
+  try { r = await sbRpc(p.id, 'dev_seen', { p_device: devId(), p_label: devLabel(), p_gk: gk }); } catch { return; } // ohne Server-Update: still weiter
+  if (r?.revoked && S.profile?.id === p.id) {
+    // Auf einem anderen Gerät abgemeldet: Sitzung hier beenden, Daten bleiben im Konto. Beim nächsten Mal PIN eingeben.
+    patchAcct(p.id, { at: '', rt: '', exp: 0, needLogin: true });
+    toast('Dieses Gerät wurde in deinem Konto abgemeldet. Melde dich mit deiner PIN wieder an.');
+    if (typeof cloudSoon === 'function') cloudSoon(500);
+  }
+}
+setTimeout(() => devSeen(), 5000);
+setInterval(() => { if (!document.hidden) devSeen(); }, 10 * 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) devSeen(); });
+
+const devicesMenuHTML = () => (typeof hasAcct === 'function' && hasAcct() ? `<div class="menu-group"><button class="mitem" data-action="devices"><span>${T('Angemeldete Geräte')}<small class="msub">${T('Sehen, wo du angemeldet bist, und Geräte abmelden')}</small></span></button></div>` : '');
+const relDays = t => { const d = Math.floor((Date.now() - Date.parse(t)) / 86400000); return d <= 0 ? T('heute') : d === 1 ? T('gestern') : T('vor {n} Tagen', { n: d }); };
+async function devicesDialog() {
+  const pid = S.profile.id;
+  openModal(`<div class="dev-box"><h2 class="m-title">${T('Angemeldete Geräte')}</h2><p class="help" role="status">${T('Wird geladen …')}</p></div>`);
+  await devSeen(true);
+  let list;
+  try { list = await sbRpc(pid, 'dev_list', {}); }
+  catch (e) {
+    const box = $('.dev-box', modalLayer);
+    if (box) box.innerHTML = `<h2 class="m-title">${T('Angemeldete Geräte')}</h2><p class="help">${e?.status === 404 ? T('Diese Übersicht ist auf dem Server noch nicht eingerichtet.') : esc(e?.message || T('Gerade nicht erreichbar. Versuch es gleich noch einmal.'))}</p><div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button></div>`;
+    return;
+  }
+  const me = devId();
+  const box = $('.dev-box', modalLayer);
+  if (!box) return;
+  box.innerHTML = `<h2 class="m-title">${T('Angemeldete Geräte')}</h2>
+    <ul class="dev-list">${(list || []).map(d => `<li class="dev-row"><span><b>${esc(d.label || T('Gerät'))}</b>${d.id === me ? ` <span class="dev-this">${T('Dieses Gerät')}</span>` : ''}<small>${T('Zuletzt aktiv {d}', { d: relDays(d.seen_at) })} · ${T('seit {d}', { d: new Date(d.created_at).toLocaleDateString(LOC()) })}</small></span>${d.id === me ? '' : `<button type="button" class="btn soft sm" data-dev-out="${esc(d.id)}">${T('Abmelden')}</button>`}</li>`).join('')}</ul>
+    <p class="help">${T('Ein abgemeldetes Gerät meldet sich beim nächsten Öffnen der App ab. Handy verloren? Dann „Alle anderen Geräte abmelden“: das wirkt sofort.')}</p>
+    <div class="m-actions"><button type="button" class="btn danger sm" data-dev-all>${T('Alle anderen Geräte abmelden')}</button><button class="btn primary" data-action="close-modal">${T('Fertig')}</button></div>`;
+  box.addEventListener('click', async ev => {
+    const one = ev.target.closest('[data-dev-out]'), all = ev.target.closest('[data-dev-all]');
+    if (one) {
+      one.disabled = true;
+      try { await sbRpc(pid, 'dev_revoke', { p_device: one.dataset.devOut }); one.closest('li').remove(); toast('Gerät abgemeldet'); }
+      catch (e) { one.disabled = false; toast(e?.message || 'Hat nicht geklappt'); }
+    }
+    if (all) {
+      const ok = await confirmDialog({ title: T('Alle anderen Geräte abmelden?'), text: T('Auf allen anderen Geräten musst du dich danach mit deiner PIN neu anmelden. Dieses Gerät bleibt angemeldet.'), ok: 'Abmelden' });
+      if (!ok) return;
+      try {
+        for (const d of list || []) if (d.id !== me) await sbRpc(pid, 'dev_revoke', { p_device: d.id }).catch(() => {});
+        const res = await sbFetch('/auth/v1/logout?scope=others', { method: 'POST', headers: { Authorization: `Bearer ${await sbToken(pid)}` } });
+        if (!res.ok && res.status !== 204) throw new Error(T('Hat nicht geklappt. Versuch es noch einmal.'));
+        toast('Alle anderen Geräte sind abgemeldet');
+      } catch (e) { toast(e?.message || 'Hat nicht geklappt'); }
+    }
+  });
+}
+actions.devices = () => devicesDialog();
+Object.assign(EN, {
+  'Angemeldete Geräte': 'Signed-in devices',
+  'Sehen, wo du angemeldet bist, und Geräte abmelden': 'See where you are signed in and sign devices out',
+  'Wird geladen …': 'Loading …',
+  'Diese Übersicht ist auf dem Server noch nicht eingerichtet.': 'This overview is not set up on the server yet.',
+  'Gerade nicht erreichbar. Versuch es gleich noch einmal.': 'Not reachable right now. Please try again shortly.',
+  'Dieses Gerät': 'This device',
+  'Zuletzt aktiv {d}': 'Last active {d}',
+  'seit {d}': 'since {d}',
+  'heute': 'today', 'gestern': 'yesterday', 'vor {n} Tagen': '{n} days ago',
+  'Gerät': 'Device', 'App': 'app',
+  'Ein abgemeldetes Gerät meldet sich beim nächsten Öffnen der App ab. Handy verloren? Dann „Alle anderen Geräte abmelden“: das wirkt sofort.': 'A signed-out device signs itself out the next time the app is opened. Lost your phone? Use “Sign out all other devices”: that takes effect immediately.',
+  'Alle anderen Geräte abmelden': 'Sign out all other devices',
+  'Alle anderen Geräte abmelden?': 'Sign out all other devices?',
+  'Auf allen anderen Geräten musst du dich danach mit deiner PIN neu anmelden. Dieses Gerät bleibt angemeldet.': 'You will need to sign in again with your PIN on all other devices. This device stays signed in.',
+  'Gerät abgemeldet': 'Device signed out',
+  'Alle anderen Geräte sind abgemeldet': 'All other devices are signed out',
+  'Hat nicht geklappt': 'That didn’t work',
+  'Hat nicht geklappt. Versuch es noch einmal.': 'That didn’t work. Please try again.',
+  'Dieses Gerät wurde in deinem Konto abgemeldet. Melde dich mit deiner PIN wieder an.': 'This device was signed out of your account. Sign in again with your PIN.',
+});
