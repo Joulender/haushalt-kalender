@@ -2422,3 +2422,11 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 .pw-show { margin: -4px 0 8px; }
 .skip-link { position: absolute; left: 8px; top: -60px; z-index: 100; padding: 10px 14px; border-radius: 10px; background: var(--ink); color: var(--surface); font-weight: 600; }
 .skip-link:focus { top: calc(var(--safe-t) + 8px); }
+
+/* Gruppen: Ende-zu-Ende-Verschlüsselung (hk-v64) */
+.gm-privacy.on { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--ink); }
+.gm-locked { display: flex; gap: 8px; align-items: center; margin: 4px 0; color: var(--ink-2); font-size: 14px; font-style: italic; }
+.gm-locked svg { flex: none; width: 16px; height: 16px; }
+.gm-e2e { align-items: flex-start; }
+.gm-e2e span { display: flex; flex-direction: column; gap: 2px; }
+.gm-e2e small { color: var(--ink-2); font-size: 13px; line-height: 1.4; }
