@@ -1,0 +1,42 @@
+/* Zusatzfunktionen (extras.js). Eigene Datei, damit style.css nicht weiter wächst. */
+
+/* Listen: „Alle Haken zurücksetzen“ neben „Neuer Punkt“ */
+.lt-foot { display: flex; align-items: center; gap: 12px; }
+.lt-foot .lt-add { flex: 1; }
+.lt-foot .lt-reset { flex: 0 0 auto; width: auto; justify-content: flex-end; font-size: 15px; color: var(--accent); }
+
+/* Suche */
+.search-btn { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; color: inherit; }
+.search-btn svg, .sr-field svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.sr-field { display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card, transparent); }
+.sr-field input { flex: 1; min-height: 46px; border: 0; background: transparent; font: inherit; font-size: 17px; outline: none; }
+.sr-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+.sr-list { list-style: none; margin: 4px 0 0; padding: 0; max-height: min(60vh, 520px); overflow: auto; }
+.sr-hit { display: block; width: 100%; padding: 10px 12px 10px 14px; border-radius: 10px; text-align: left; font: inherit; color: inherit; border-left: 4px solid var(--c, var(--line)); margin: 4px 0; background: transparent; }
+.sr-hit:hover, .sr-hit:focus-visible { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.sr-hit b { display: block; font-weight: 600; }
+.sr-hit small { display: block; color: var(--muted); font-size: 14px; line-height: 1.35; }
+
+/* Wer ist dran? */
+.who-field select, .who-field input { width: 100%; }
+.who-field input { margin-top: 8px; }
+.who-filter { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 15px; color: var(--muted); }
+.who-filter select { min-height: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line); background: transparent; font: inherit; color: var(--text, inherit); }
+
+/* Problem melden */
+.fb-log { max-height: 240px; overflow: auto; padding: 10px; border-radius: 10px; background: color-mix(in srgb, var(--muted) 10%, transparent); font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+
+/* Geräte */
+.dev-list { list-style: none; margin: 0; padding: 0; }
+.dev-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.dev-row:last-child { border-bottom: 0; }
+.dev-row > span { flex: 1; min-width: 0; }
+.dev-row small { display: block; color: var(--muted); }
+.dev-this { font-size: 13px; color: var(--accent); font-weight: 600; }
+
+/* Kalender-Abos */
+.sub-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.sub-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.sub-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sub-row small { display: block; color: var(--muted); }
+.sub-row i { width: 12px; height: 12px; border-radius: 50%; background: var(--c); flex: 0 0 auto; }

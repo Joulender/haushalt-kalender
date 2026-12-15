@@ -602,6 +602,7 @@ function renderApp() {
     <a class="skip-link" href="#" data-action="skip-nav">${T('Zu den Bereichen')}</a>
     <header class="topbar">
       <span class="topbar-title">${T({ calendar: 'Kalender', diary: 'Tagebuch', shared: 'Gemeinsam', notes: 'Notizen', map: 'Karte' }[S.view])}</span>
+      ${typeof searchBtnHTML === 'function' ? searchBtnHTML() : ''}
       ${typeof bellHTML === 'function' ? bellHTML() : ''}
       <button class="avatar-btn" data-action="profile-menu" aria-label="${T('Profil {n}: Einstellungen und Backup', { n: esc(p.name) })}${backupDue() ? T(', Backup empfohlen') : ''}">${avatar(p)}${backupDue() ? '<i class="due-dot" aria-hidden="true"></i>' : ''}</button>
     </header>
@@ -747,7 +748,7 @@ function calHidden() {
   }
   return S.calHidden;
 }
-const calShows = e => { const n = noteById(e.noteId); return !calHidden().has(typeOf(n)) && !(n?.tpl && calHidden().has(`t-${n.tpl}`)) && (!calFilter().size || calFilter().has(e.noteId)); };
+const calShows = e => { const n = noteById(e.noteId); return !calHidden().has(typeOf(n)) && !(n?.tpl && calHidden().has(`t-${n.tpl}`)) && (!calFilter().size || calFilter().has(e.noteId)) && (typeof whoShows !== 'function' || whoShows(n)); };
 function saveCalFilter() { store.set(`hk.calFilter.${S.profile.id}`, [...calFilter()]); }
 
 /* Feiertage: pro Profil Land, Bundesland, „nur gesetzliche“ oder ganz aus. Keine Einträge, nur zum Anzeigen. */
@@ -783,7 +784,7 @@ function calTypesHTML() {
   const hid = calHidden();
   const types = CAL_TYPES.filter(([k]) => k !== 'hol' || !holCfg().off);
   const tpls = tplList().map(t => `<button type="button" class="cf-type cf-tpl" data-action="cal-type" data-t="t-${t.id}" style="--c:${colorOf(t.color)}" aria-pressed="${!hid.has(`t-${t.id}`)}">${ICON_TPL}${esc(t.name)}</button>`).join('');
-  return `<div class="cf-types" role="group" aria-label="${T('Im Kalender zeigen')}">${types.map(([k, t]) => `<button type="button" class="cf-type" data-action="cal-type" data-t="${k}" aria-pressed="${!hid.has(k)}">${k === 'hol' ? ICON_HOL : ''}${T(t)}</button>`).join('')}${tpls}</div>`;
+  return `<div class="cf-types" role="group" aria-label="${T('Im Kalender zeigen')}">${types.map(([k, t]) => `<button type="button" class="cf-type" data-action="cal-type" data-t="${k}" aria-pressed="${!hid.has(k)}">${k === 'hol' ? ICON_HOL : ''}${T(t)}</button>`).join('')}${tpls}</div>${typeof whoFilterHTML === 'function' ? whoFilterHTML() : ''}`;
 }
 
 function calFilterHTML(first, last, unitLabel) {
@@ -1034,7 +1035,7 @@ function agendaHTML() {
   const rows = list.map(e => {
     const n = noteById(e.noteId);
     const t = timeOf(e);
-    const meta = [t ? fmtTime(t) : '', isRange(e) ? (rtimeOf(e) ? fmtSpanFull(e) : fmtSpan(e)) : '', e.loc?.name || '', statusLabel(e)].filter(Boolean).join(' · ');
+    const meta = [t ? fmtTime(t) : '', isRange(e) ? (rtimeOf(e) ? fmtSpanFull(e) : fmtSpan(e)) : '', e.loc?.name || '', n.who && typeof whoName === 'function' ? whoName(n.who) : '', statusLabel(e)].filter(Boolean).join(' · ');
     return `<li class="ag-row ${statusClass(e)}" style="--c:${colorOf(n.color)}">
       ${checkBtn(e, `${esc(n.title)}: `)}
       <button class="ag-main" data-action="ag-edit" data-id="${e.id}" aria-label="${T(viewFirst(e) ? '{n} ansehen' : '{n} bearbeiten', { n: esc(n.title) + (t ? `, ${fmtTime(t)}` : '') })}">
@@ -1386,6 +1387,7 @@ function noteCard(n, ro) {
   if (planned) metaParts.push(T('{n} geplant', { n: planned }));
   if (ty === 'special') { const nx = nextSpecial(n); metaParts.splice(0, metaParts.length, nx ? `${fmtShort(nx)}, ${countdown(nx)}` : T('Jedes Jahr')); }
   if (ty === 'note' && planned === 0 && lastDone) metaParts.length = prog ? 2 : 1;
+  if (n.who && typeof whoName === 'function') metaParts.push(whoName(n.who));
   const openV = n.recur || n.recurPast?.length ? (ro || recurringOpen()).filter(v => v.noteId === n.id) : [];
   const overdueV = openV.filter(v => isOverdue(v)).length;
   return `
@@ -2457,6 +2459,7 @@ function noteForm(n, { pause = true, below = '', type = null, when = '', remind 
     ${n ? typeSeg(ty, false) : ''}
     ${below}
     <div class="field only-event link-field"><label for="np-link">${T('Online-Meeting (optional)')}</label><div class="link-row"><input id="np-link" name="nlink" type="url" inputmode="url" autocomplete="off" maxlength="500" value="${esc(n?.link || '')}" placeholder="${esc(T('Link, z. B. von Teams oder BigBlueButton'))}"${n?.shared ? ' readonly' : ''}>${n?.link ? `<a class="btn soft sm" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${ICON.video}${T('Beitreten')}</a>` : ''}</div><small class="help">${T(n?.shared ? 'Den Link legt fest, wer den Termin geteilt hat.' : 'Wird beim Teilen mitgeschickt.')}</small></div>
+    ${typeof whoFieldHTML === 'function' ? `<div class="no-note">${whoFieldHTML(n)}</div>` : ''}
     ${n ? '' : `<p class="help type-help">${TYPES.map(k => `<span class="only-${k}">${T(TYPE_HELP[k])}</span>`).join('')}</p>`}
     ${n && !n.shared ? `<label class="field only-special"><span>${T('Datum')}</span><input type="date" name="sdate" value="${esc(n.recur?.freq === 'yearly' ? n.recur.anchor || n.recur.start : NP?.entryDate || S.entries.filter(e => e.noteId === n.id).map(e => e.date).sort()[0] || todayIso())}"><small class="help">${T(typeOf(n) === 'special' ? 'Ein neues Datum gilt für alle Jahre.' : 'Gilt ab jetzt jedes Jahr an diesem Tag.')}</small></label>` : ''}
     ${n?.recur && n.recur.freq !== 'yearly' && typeOf(n) !== 'special' ? `<p class="help only-special warn-help">${T('Achtung: Die Wiederholung „{r}“ wird ab heute zu „Jedes Jahr“.', { r: esc(recurText(n.recur)) })}</p>` : ''}
@@ -2612,6 +2615,7 @@ async function saveNoteEdit(id, fd) {
   // Text einer Notiz (auch ohne Datum)
   // Den Link einer geteilten Kopie bestimmt, wer geteilt hat
   if (fd.has('nlink') && !n.shared) { const l = validLink(String(fd.get('nlink'))); if (l) n.link = l; else delete n.link; }
+  if (typeof whoApply === 'function' && (!n.shared || n.shared.edit)) whoApply(n, fd);
   if ((ty === 'note' || n.tpl || n.text) && fd.has('ntext')) { const tx = String(fd.get('ntext')).slice(0, DETAILS_MAX); if (tx.trim()) n.text = tx; else delete n.text; }
   n.color = fd.get('color') || n.color;
   if (fd.get('pause') === 'on' && ty !== 'special') n.pause = true; else delete n.pause;
@@ -3226,7 +3230,8 @@ async function saveNotePageNow(f) {
     if (tx.trim()) n.text = tx;
     if (tpl && tplById(tpl)) n.tpl = tpl;
     if (newType === 'event' && validLink(lk)) n.link = validLink(lk);
-    if (tx.trim() || n.tpl || n.link) await DB.put('notes', n);
+    if (typeof whoApply === 'function' && newType !== 'note') whoApply(n, fd);
+    if (tx.trim() || n.tpl || n.link || n.who) await DB.put('notes', n);
     if (fd.get('date') && newType !== 'special') {
       const sp = readSpan(fd);
       const st = newType === 'note' || (newType === 'task' && sp.date < todayIso()) ? fd.get('status') || 'planned' : sp.date < todayIso() ? 'done' : 'planned';
@@ -3799,6 +3804,7 @@ function profileMenu(tab = S.menuTab || 'settings') {
       </div>
       ${typeof sbOn === 'function' && sbOn() ? `<h3 class="menu-h">${T('Konto')}</h3>` : ''}
       ${typeof acctMenuHTML === 'function' ? acctMenuHTML() : ''}
+      ${typeof devicesMenuHTML === 'function' ? devicesMenuHTML() : ''}
       <h3 class="menu-h">${T('Sicherung und Daten')}</h3>
       <div class="menu-group">
         <button class="mitem" data-action="cloud"><span>${T(hasAcct() ? 'Extra-Kopie bei GitHub' : 'Online-Sicherung')}<small class="msub ${cloudState().error ? 'err' : ''}">${esc(T(cloudStatusText()))}</small></span>${!hasAcct() && (!cloudState().on || cloudState().warn) ? `<span class="due">${T('Empfohlen')}</span>` : ''}</button>
@@ -3808,6 +3814,7 @@ function profileMenu(tab = S.menuTab || 'settings') {
         <button class="mitem" data-action="import">${T('Backup-Datei wiederherstellen')}</button>
         <button class="mitem" data-action="ics-export"><span>${T('Termine als Kalender-Datei speichern')}<small class="msub">${T('Für Google- oder Apple-Kalender (.ics)')}</small></span></button>
         <button class="mitem" data-action="ics-guide"><span>${T('Aus Google- oder Apple-Kalender übernehmen')}<small class="msub">${T('Termine aus einer Kalender-Datei (.ics) holen')}</small></span></button>
+        ${typeof extrasMenuHTML === 'function' ? extrasMenuHTML() : ''}
         <p class="help">${hasAcct() ? T('Deine Daten liegen schon in deinem Konto. Zusätzlich kannst du eine Datei speichern, zum Beispiel in iCloud Drive.') : cloudState().on ? T('Zusätzlich zur Online-Sicherung kannst du eine Datei speichern, zum Beispiel in iCloud Drive.') : `${p.lastBackupAt ? T('Letztes Backup am {d}.', { d: new Date(p.lastBackupAt).toLocaleDateString(LOC()) }) : T('Noch kein Backup gespeichert.')} ${T('Ohne Online-Sicherung liegen deine Daten nur auf diesem Gerät. Speichere dann etwa einmal im Monat ein Backup.')}`}</p>
       </div>
       <div class="menu-group">
@@ -4250,7 +4257,7 @@ async function importBackup(file) {
   });
   if (!ok) return;
   const noteMap = new Map();
-  const notes = data.notes.map(n => { const id = uid(); noteMap.set(n.id, id); return { id, profileId: p.id, title: String(n.title || 'Ohne Namen').slice(0, 60), color: COLORS.some(c => c[0] === n.color) ? n.color : nextColor(), recur: validRecur(n.recur), recurPast: (Array.isArray(n.recurPast) ? n.recurPast.map(validRecur).filter(Boolean) : []), ...(n.pause === true ? { pause: true } : {}), ...(TYPES.includes(n.type) ? { type: n.type } : {}), ...(typeof n.text === 'string' && n.text.trim() ? { text: n.text.slice(0, DETAILS_MAX) } : {}), ...(Number.isInteger(n.born) && n.born >= 1900 && n.born <= new Date().getFullYear() ? { born: n.born } : {}), ...(validLink(n.link) ? { link: validLink(n.link) } : {}), createdAt: n.createdAt || Date.now() }; });
+  const notes = data.notes.map(n => { const id = uid(); noteMap.set(n.id, id); return { id, profileId: p.id, title: String(n.title || 'Ohne Namen').slice(0, 60), color: COLORS.some(c => c[0] === n.color) ? n.color : nextColor(), recur: validRecur(n.recur), recurPast: (Array.isArray(n.recurPast) ? n.recurPast.map(validRecur).filter(Boolean) : []), ...(n.pause === true ? { pause: true } : {}), ...(TYPES.includes(n.type) ? { type: n.type } : {}), ...(typeof n.text === 'string' && n.text.trim() ? { text: n.text.slice(0, DETAILS_MAX) } : {}), ...(Number.isInteger(n.born) && n.born >= 1900 && n.born <= new Date().getFullYear() ? { born: n.born } : {}), ...(validLink(n.link) ? { link: validLink(n.link) } : {}), ...(typeof validWho === 'function' && validWho(n.who) ? { who: validWho(n.who) } : {}), createdAt: n.createdAt || Date.now() }; });
   const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
   const entries = data.entries.filter(e => noteMap.has(e.noteId) && isDate(e.date)).map(e => ({ id: uid(), profileId: p.id, noteId: noteMap.get(e.noteId), date: e.date, ...(isDate(e.end) && e.end > e.date ? { end: e.end } : {}), ...(validLoc(e.loc) ? { loc: validLoc(e.loc) } : {}), ...(!(isDate(e.end) && e.end > e.date) && validTime(e.time) ? { time: validTime(e.time), timeAt: e.timeAt || Date.now() } : {}), status: e.status === 'planned' ? 'planned' : 'done', ...(e.occ === true ? { occ: true } : {}), ...(typeof e.details === 'string' && e.details.trim() ? { details: e.details.slice(0, DETAILS_MAX), detailsAt: e.detailsAt || Date.now() } : {}), createdAt: e.createdAt || Date.now() }));
   const diary = (data.diary || []).filter(d => isDate(d.date)).map(d => ({ id: `${p.id}|${d.date}`, profileId: p.id, date: d.date, text: String(d.text || ''), ...(validLoc(d.loc) ? { loc: validLoc(d.loc) } : {}), mediaCount: 0, updatedAt: d.updatedAt || Date.now() }));

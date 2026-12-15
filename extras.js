@@ -84,19 +84,19 @@ function feedbackDialog() {
 // passend zur Ende-zu-Ende-Verschlüsselung: Der Server kann die Inhalte gar nicht durchsuchen.
 const ICON_SEARCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>';
 const searchBtnHTML = () => `<button class="icon-btn search-btn" data-action="search-open" aria-label="${T('Suchen')}" title="${T('Suchen')} (/)">${ICON_SEARCH}</button>`;
-const fold = s => String(s || '').toLocaleLowerCase('de').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss');
+const srFold = s => String(s || '').toLocaleLowerCase('de').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss');
 function snippet(text, q) {
   const t = String(text || '').replace(/^[☐☑•] /gm, '').replace(/\s+/g, ' ').trim();
-  const i = fold(t).indexOf(q);
+  const i = srFold(t).indexOf(q);
   if (i < 0) return t.slice(0, 80);
   const a = Math.max(0, i - 30);
   return (a ? '…' : '') + t.slice(a, i + q.length + 50) + (i + q.length + 50 < t.length ? '…' : '');
 }
 function searchRun(raw) {
-  const q = fold(raw).trim();
+  const q = srFold(raw).trim();
   if (q.length < 2) return [];
   const words = q.split(/\s+/);
-  const hit = (...parts) => { const h = fold(parts.filter(Boolean).join(' ')); return words.every(w => h.includes(w)); };
+  const hit = (...parts) => { const h = srFold(parts.filter(Boolean).join(' ')); return words.every(w => h.includes(w)); };
   const out = [], today = todayIso();
   for (const n of S.notes) {
     const es = S.entries.filter(e => e.noteId === n.id);
@@ -132,7 +132,7 @@ let searchHits = [];
 function searchRender(box, q) {
   searchHits = searchRun(q);
   const list = $('.sr-list', box), info = $('.sr-info', box);
-  info.textContent = fold(q).trim().length < 2 ? T('Mindestens 2 Buchstaben') : searchHits.length ? T(searchHits.length === 1 ? '1 Treffer' : '{n} Treffer', { n: searchHits.length }) : T('Nichts gefunden');
+  info.textContent = srFold(q).trim().length < 2 ? T('Mindestens 2 Buchstaben') : searchHits.length ? T(searchHits.length === 1 ? '1 Treffer' : '{n} Treffer', { n: searchHits.length }) : T('Nichts gefunden');
   list.innerHTML = searchHits.map((h, i) => `<li><button type="button" class="sr-hit" data-sr="${i}"${h.color ? ` style="--c:${colorOf(h.color)}"` : ''}>${h.html}</button></li>`).join('');
 }
 function searchOpen() {
@@ -185,7 +185,7 @@ function validWho(w) {
 }
 const isMe = w => !!w && (w.me === true || (!!w.uid && w.uid === myUid()));
 const whoName = w => (!w ? '' : isMe(w) ? T('Ich') : w.name || '');
-const whoKey = w => (!w ? '' : isMe(w) ? 'me' : w.uid ? `u:${w.uid}` : `n:${fold(w.name)}`);
+const whoKey = w => (!w ? '' : isMe(w) ? 'me' : w.uid ? `u:${w.uid}` : `n:${srFold(w.name)}`);
 // Auswahl: ich, Freunde, und wer schon irgendwo eingetragen ist
 function whoOptions() {
   const m = new Map([['me', { key: 'me', name: T('Ich'), who: myUid() ? { uid: myUid(), name: S.profile.name } : { me: true } }]]);
@@ -198,7 +198,7 @@ function whoFieldHTML(n) {
   const cur = whoKey(n?.who);
   const opts = whoOptions();
   return `<div class="field who-field"><label for="np-who">${T('Wer ist dran?')}</label>
-    <select id="np-who" name="who"><option value="">${T('Niemand Bestimmtes')}</option>${opts.map(o => `<option value="${esc(o.key)}" ${o.key === cur ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}<option value="+">${T('Andere Person …')}</option></select>
+    <select id="np-who" name="who"${n?.shared && !n.shared.edit ? ' disabled' : ''}><option value="">${T('Niemand Bestimmtes')}</option>${opts.map(o => `<option value="${esc(o.key)}" ${o.key === cur ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}<option value="+">${T('Andere Person …')}</option></select>
     <input name="who_new" maxlength="40" autocomplete="off" placeholder="${T('Name, z. B. Oma')}" aria-label="${T('Name der Person')}" hidden></div>`;
 }
 document.addEventListener('change', ev => {
@@ -243,8 +243,6 @@ document.addEventListener('change', ev => {
   renderView();
   $('[data-who-filter]')?.focus({ preventScroll: true });
 });
-// Kleines Namensschild an Einträgen, die jemandem zugeordnet sind
-const whoBadge = n => (n?.who ? `<span class="who-badge" title="${esc(T('Zuständig: {n}', { n: whoName(n.who) }))}">${esc(whoName(n.who))}</span>` : '');
 
 /* ---------- Meine Daten herunterladen (DSGVO, Art. 15/20) ---------- */
 // Alles, was die App über dieses Profil weiß, als ZIP: Konto, Freunde, Sperrliste, Gruppen mit den eigenen Beiträgen,
@@ -313,3 +311,8 @@ Object.assign(actions, {
   'feedback': () => feedbackDialog(),
   'my-data': () => exportMyData(),
 });
+
+// Einträge im Profilmenü (Reiter „Konto“, Abschnitt „Sicherung und Daten“)
+const extrasMenuHTML = () => `
+        <button class="mitem" data-action="my-data"><span>${T('Alle meine Daten herunterladen')}<small class="msub">${T('Konto, Freunde, Gruppenbeiträge, Termine, Tagebuch und Fotos als ZIP')}</small></span></button>
+        <button class="mitem" data-action="feedback"><span>${T('Problem melden')}<small class="msub">${T('Optional mit Fehlerprotokoll, ohne deine Inhalte')}</small></span></button>`;
