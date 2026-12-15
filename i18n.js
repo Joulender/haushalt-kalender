@@ -1625,4 +1625,18 @@ const EN = {
   "Passwort auf diesem Gerät nötig": "Password needed on this device",
   "An: Nur deine Geräte können deine Daten lesen": "On: only your devices can read your data",
   "Aus": "Off",
+  // Nach dem Test (hk-v61)
+  "Ende-zu-Ende-Verschlüsselung ist an": "End-to-end encryption is on",
+  "Nur deine Geräte können deine Daten auf dem Server lesen. Du kannst das Passwort ändern oder die Verschlüsselung ausschalten.": "Only your devices can read your data on the server. You can change the password or turn encryption off.",
+  "Passwort ändern": "Change password",
+  "Bisheriges Verschlüsselungs-Passwort": "Current encryption password",
+  "Neues Verschlüsselungs-Passwort": "New encryption password",
+  "Passwort geändert": "Password changed",
+  "Das Passwort ist zu leicht zu erraten. Nimm mehr verschiedene Zeichen, zum Beispiel einen kurzen Satz.": "This password is too easy to guess. Use more different characters, for example a short sentence.",
+  "Deine Termine, Notizen, dein Tagebuch, Fotos und Sprachmemos werden auf diesem Gerät verschlüsselt, bevor sie zum Server gehen. Dort kann sie dann nur lesen, wer dein Passwort oder eines deiner Geräte hat. Der Server sieht weiter, wann abgeglichen wird und wie groß die Daten sind. Ältere, unverschlüsselte Stände können noch eine Weile in den Server-Sicherungen liegen.": "Your events, notes, diary, photos and voice memos are encrypted on this device before they go to the server. There, only someone with your password or one of your devices can read them. The server still sees when you sync and how large the data is. Older unencrypted versions may remain in the server backups for a while.",
+  "Auf deinen Geräten bleiben die Daten wie bisher lesbar. Sichere sie mit einer PIN und der Bildschirmsperre.": "On your devices the data stays readable as before. Protect them with a PIN and the screen lock.",
+  "Nicht gespeichert": "Not saved",
+  "Deine Änderungen ließen sich nicht speichern. Der Hinweis steht auf der Seite.": "Your changes could not be saved. The note is on the page.",
+  "Ort und Details speichern sofort. Alles andere wird beim Schließen gespeichert.": "Place and details save right away. Everything else is saved when you close.",
+  "Haken, Ort und Details speichern sofort. Uhrzeit und alles andere werden beim Schließen gespeichert.": "Ticks, place and details save right away. Time and everything else are saved when you close.",
 };

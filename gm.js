@@ -464,7 +464,7 @@ function gmListHTML() {
 // Offene Einladungen stehen als Zahl an „Gruppen“, damit man sie auch im Bereich Freunde sieht
 function gmSecHTML() {
   const inv = gmInvites().length;
-  return `<div class="seg gm-sec" role="group" aria-label="${T('Bereich')}">${[['groups', 'Gruppen'], ['friends', 'Freunde']].map(([k, t]) => `<button type="button" data-action="gm-sec" data-s="${k}" aria-pressed="${GM.sec === k}">${T(t)}${k === 'groups' && inv ? `<span class="gm-new" aria-label="${esc(T(inv === 1 ? '1 Einladung' : '{n} Einladungen', { n: inv }))}">${inv}</span>` : ''}</button>`).join('')}</div>`;
+  return `<div class="seg gm-sec" role="group" aria-label="${T('Bereich')}">${[['groups', 'Gruppen'], ['friends', 'Freunde']].map(([k, t]) => `<button type="button" data-action="gm-sec" data-s="${k}" aria-pressed="${GM.sec === k}">${T(t)}${k === 'groups' && inv ? `<span class="gm-new" aria-hidden="true">${inv}</span><span class="sr">${esc(T(inv === 1 ? '1 Einladung' : '{n} Einladungen', { n: inv }))}</span>` : ''}</button>`).join('')}</div>`;
 }
 
 function gmGroupsHTML() {

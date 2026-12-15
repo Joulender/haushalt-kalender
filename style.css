@@ -2387,7 +2387,7 @@ button.diary-date { font: inherit; color: inherit; background: none; }
     padding: calc(var(--safe-t) + 18px) 14px 18px;
     background: var(--surface); box-shadow: 1px 0 0 var(--line);
   }
-  .tabbar::before { content: "Haushalt"; font: 800 22px/1 var(--font); letter-spacing: -.03em; color: var(--ink); padding: 4px 12px 18px; }
+  .side-logo { display: block; font: 800 22px/1 var(--font); letter-spacing: -.03em; color: var(--ink); padding: 4px 12px 18px; }
   .tab {
     flex: none; flex-direction: row; justify-content: flex-start; gap: 12px;
     min-height: 46px; padding: 0 12px; border-radius: 12px;
@@ -2407,4 +2407,8 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 }
 
 /* ================= Automatisch speichern (hk-v59) ================= */
-.np-auto { color: var(--muted); font-size: 13px; margin-right: auto; align-self: center; }
+.np-saveinfo { color: var(--muted); font-size: 13px; text-align: center; }
+
+@media (max-width: 899px) { .side-logo { display: none; } }
+.gm-friends .fr-chips { flex-wrap: wrap; overflow: visible; }
+.ev-sub { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 6px; }

@@ -146,7 +146,7 @@ async function e2eNew(pass) {
 // Den Schlüssel mit dem Passwort auspacken; null, wenn das Passwort nicht passt
 async function e2eUnwrap(pass, sealed) {
   try {
-    const kek = await deriveKey(pass, sealed.kdf.salt, sealed.kdf.iter || KDF_ITER);
+    const kek = await deriveKey(pass, sealed.kdf.salt, e2eIter(sealed.kdf.iter));
     return bytesToB64(await decryptBytes(kek, b64ToBytes(sealed.wk)));
   } catch { return null; }
 }
@@ -169,21 +169,28 @@ async function e2eOpen(pid, sealed) {
       return doc;
     } catch { /* anderer Schlüssel: Passwort nötig */ }
   }
-  // Gerade ausgeschaltet: Der alte Schlüssel liest die letzte verschlüsselte Fassung noch. Wurde danach irgendwo
-  // wieder eingeschaltet (neuer als das Ausschalten), gilt die Verschlüsselung auch hier wieder.
+  // Gerade ausgeschaltet: Der alte Schlüssel liest die letzte verschlüsselte Fassung noch (nur lesen, hochgeladen wird
+  // unverschlüsselt). Wurde woanders mit neuem Passwort eingeschaltet, passt er nicht: dann nach dem Passwort fragen.
   const old = acct(pid).e2eOld;
   if (old?.dk) {
-    try {
-      const doc = await e2eOpenWith(old.dk, sealed);
-      if ((sealed.since || 0) > (acct(pid).e2eOffAt || 0)) patchAcct(pid, { e2e: { ...old, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since }, e2eOffAt: null, lastHash: null });
-      return doc;
-    } catch { /* anderer Schlüssel */ }
+    try { return await e2eOpenWith(old.dk, sealed); } catch { /* anderer Schlüssel */ }
   }
   patchAcct(pid, { e2eNeed: { wk: sealed.wk, kdf: sealed.kdf, since: sealed.since } });
-  if (pid === S.profile?.id && !e2eAsked.has(pid)) { e2eAsked.add(pid); setTimeout(() => e2eUnlock(pid), 300); }
+  // Von selbst nur fragen, wenn gerade kein Fenster und keine Seite offen ist; sonst steht es im Profilmenü
+  if (pid === S.profile?.id && !e2eAsked.has(pid) && modalLayer.hidden && !NP) { e2eAsked.add(pid); setTimeout(() => { if (modalLayer.hidden && !NP) e2eUnlock(pid); }, 300); }
   throw new CloudError(e2eNeedText(), 423);
 }
 const e2eAsked = new Set();
+// Rundenzahl kommt vom Server: begrenzen, sonst ließe sich das Gerät mit einem Riesenwert einfrieren
+const e2eIter = n => Math.min(Math.max(Number(n) || KDF_ITER, 100000), 5000000);
+// Nachweis fürs Ausschalten: nur wer den Schlüssel hat, kann ihn erzeugen
+const e2eOffText = k => `off:${k.wk}:${k.since}`;
+async function e2eOffMake(k) { return bytesToB64(await encryptBytes(k.dk, textBytes(e2eOffText(k)))); }
+async function e2eOffValid(pid, proof) {
+  const k = acct(pid).e2e;
+  if (!k || typeof proof !== 'string') return false;
+  try { return new TextDecoder().decode(await decryptBytes(k.dk, b64ToBytes(proof))) === e2eOffText(k); } catch { return false; }
+}
 async function sealBlob(pid, blob) {
   const dk = e2eKey(pid);
   if (!dk) return blob;
@@ -195,9 +202,12 @@ async function sealBlob(pid, blob) {
 }
 async function openBytes(pid, bytes) {
   if (!bytes || bytes.length < 16 || !E2E_MAGIC.every((b, i) => bytes[i] === b)) return bytes;
-  const dk = e2eKey(pid);
-  if (!dk) throw new CloudError(e2eNeedText(), 423);
-  return decryptBytes(dk, bytes.subarray(4));
+  // Aktueller Schlüssel, sonst der von vor dem Ausschalten. Passt keiner: Datei überspringen statt den Abgleich anzuhalten.
+  for (const dk of [e2eKey(pid), acct(pid)?.e2eOld?.dk].filter(Boolean)) {
+    try { return await decryptBytes(dk, bytes.subarray(4)); } catch { /* nächster Schlüssel */ }
+  }
+  console.warn('Verschlüsselte Datei ohne passenden Schlüssel');
+  return null;
 }
 
 // Fragt nach dem Verschlüsselungs-Passwort; liefert den ausgepackten Schlüssel oder null
@@ -221,10 +231,21 @@ async function e2eUnlock(pid = S.profile?.id) {
   if (!need) return;
   const dk = await e2eAskPass(need);
   if (!dk) return;
-  patchAcct(pid, { e2e: { dk, wk: need.wk, kdf: need.kdf, since: need.since }, e2eNeed: null, e2eOffAt: null, lastError: null });
+  // Dateien neu hochladen: Was dieses Gerät vorher unverschlüsselt geschickt hat, wird so überschrieben
+  patchAcct(pid, { e2e: { dk, wk: need.wk, kdf: need.kdf, since: need.since }, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [], lastError: null });
   toast('Wird abgeglichen …');
   try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Alles abgeglichen'); }
   catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen.'); }
+}
+
+// Regeln für ein neues Verschlüsselungs-Passwort (Felder p1 und p2)
+function e2ePassError(f) {
+  const p1 = String(f.get('p1') || ''), p2 = String(f.get('p2') || '');
+  if (p1.length < E2E_MIN) return { field: 'p1', msg: T('Mindestens {n} Zeichen.', { n: E2E_MIN }) };
+  if (/^\d+$/.test(p1)) return { field: 'p1', msg: T('Nimm bitte nicht nur Ziffern, sondern auch Buchstaben.') };
+  if (new Set(p1.toLowerCase()).size < 6) return { field: 'p1', msg: T('Das Passwort ist zu leicht zu erraten. Nimm mehr verschiedene Zeichen, zum Beispiel einen kurzen Satz.') };
+  if (p1 !== p2) return { field: 'p2', msg: T('Die beiden Passwörter sind nicht gleich.') };
+  return '';
 }
 
 async function e2eDialog() {
@@ -233,34 +254,57 @@ async function e2eDialog() {
   if (!a) return;
   if (a.e2eNeed) { e2eUnlock(pid); return; }
   if (a.e2e) {
-    const off = await confirmDialog({ title: 'Verschlüsselung ausschalten?', text: 'Deine Daten liegen dann wieder unverschlüsselt auf dem Server. Deine anderen Geräte übernehmen das beim nächsten Abgleich.', ok: 'Ausschalten', cancel: 'Abbrechen' });
-    if (!off) return;
-    patchAcct(pid, { e2e: null, e2eOld: a.e2e, e2eOffAt: Date.now(), lastHash: null, mediaDone: [] });
+    const what = await confirmDialog({ title: 'Ende-zu-Ende-Verschlüsselung ist an', text: 'Nur deine Geräte können deine Daten auf dem Server lesen. Du kannst das Passwort ändern oder die Verschlüsselung ausschalten.', ok: 'Passwort ändern', extra: 'Ausschalten', cancel: 'Schließen', danger: false });
+    if (!what) return;
+    const pw = `<div class="field"><label for="e2e-old">${T('Bisheriges Verschlüsselungs-Passwort')}</label><input id="e2e-old" name="old" type="password" autocomplete="current-password" required></div>`;
+    const checkOld = async f => ((await e2eUnwrap(String(f.get('old') || ''), acct(pid).e2e)) === acct(pid).e2e.dk ? '' : { field: 'old', msg: T('Das Passwort stimmt nicht.') });
+    if (what === 'extra') {
+      // Ausschalten nur mit dem Passwort: Wer nur das entsperrte Gerät hat, soll nicht alles offenlegen können
+      const fd = await formDialog({
+        title: 'Verschlüsselung ausschalten?',
+        body: `<p class="m-text">${T('Deine Daten liegen dann wieder unverschlüsselt auf dem Server. Deine anderen Geräte übernehmen das beim nächsten Abgleich.')}</p>${pw}`,
+        ok: 'Ausschalten',
+        validate: checkOld,
+      });
+      if (!fd) return;
+      const k = acct(pid).e2e;
+      patchAcct(pid, { e2e: null, e2eOld: k, e2eOffProof: await e2eOffMake(k), lastHash: null, mediaDone: [] });
+      cloudSoon(300);
+      toast('Verschlüsselung ausgeschaltet');
+      return;
+    }
+    // Passwort ändern: nur der verpackte Schlüssel ändert sich, die Daten bleiben verschlüsselt
+    const fd = await formDialog({
+      title: 'Passwort ändern',
+      body: `${pw}
+        <div class="field"><label for="e2e-p1">${T('Neues Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" autocomplete="new-password" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
+        <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" autocomplete="new-password" required></div>`,
+      ok: 'Passwort ändern',
+      validate: async f => (await checkOld(f)) || e2ePassError(f),
+    });
+    if (!fd) return;
+    const k = acct(pid).e2e, salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+    const wk = bytesToB64(await encryptBytes(await deriveKey(String(fd.get('p1')), salt, KDF_ITER), b64ToBytes(k.dk)));
+    patchAcct(pid, { e2e: { ...k, wk, kdf: { salt, iter: KDF_ITER } }, lastHash: null });
     cloudSoon(300);
-    toast('Verschlüsselung ausgeschaltet');
+    toast('Passwort geändert');
     return;
   }
   const fd = await formDialog({
     title: 'Ende-zu-Ende-Verschlüsselung',
-    body: `<p class="m-text">${T('Deine Termine, Notizen, dein Tagebuch, Fotos und Sprachmemos werden auf diesem Gerät verschlüsselt, bevor sie zum Server gehen. Niemand außer dir kann sie dort lesen, auch nicht der Betreiber.')}</p>
+    body: `<p class="m-text">${T('Deine Termine, Notizen, dein Tagebuch, Fotos und Sprachmemos werden auf diesem Gerät verschlüsselt, bevor sie zum Server gehen. Dort kann sie dann nur lesen, wer dein Passwort oder eines deiner Geräte hat. Der Server sieht weiter, wann abgeglichen wird und wie groß die Daten sind. Ältere, unverschlüsselte Stände können noch eine Weile in den Server-Sicherungen liegen.')}</p>
       <p class="m-text">${T('Was du mit anderen teilst (geteilte Termine, Gruppen in „Gemeinsam“), bleibt für den Server lesbar, damit die anderen es sehen.')}</p>
       <div class="field"><label for="e2e-p1">${T('Verschlüsselungs-Passwort')}</label><input id="e2e-p1" name="p1" type="password" autocomplete="new-password" minlength="${E2E_MIN}" required aria-describedby="e2e-h"><small class="help" id="e2e-h">${T('Mindestens {n} Zeichen. Nicht deine PIN.', { n: E2E_MIN })}</small></div>
       <div class="field"><label for="e2e-p2">${T('Passwort wiederholen')}</label><input id="e2e-p2" name="p2" type="password" autocomplete="new-password" required></div>
-      <label class="check-row"><input type="checkbox" name="ok"><span><b>${T('Ich habe mir das Passwort notiert')}</b><small>${T('Du brauchst es auf jedem neuen Gerät. Ohne Passwort und ohne eines deiner Geräte sind die Daten auf dem Server nicht mehr zu öffnen.')}</small></span></label>`,
+      <label class="check-row"><input type="checkbox" name="ok"><span><b>${T('Ich habe mir das Passwort notiert')}</b><small>${T('Du brauchst es auf jedem neuen Gerät. Ohne Passwort und ohne eines deiner Geräte sind die Daten auf dem Server nicht mehr zu öffnen.')}</small></span></label>
+      <p class="help">${T('Auf deinen Geräten bleiben die Daten wie bisher lesbar. Sichere sie mit einer PIN und der Bildschirmsperre.')}</p>`,
     ok: 'Einschalten',
-    validate: async f => {
-      const p1 = String(f.get('p1') || ''), p2 = String(f.get('p2') || '');
-      if (p1.length < E2E_MIN) return { field: 'p1', msg: T('Mindestens {n} Zeichen.', { n: E2E_MIN }) };
-      if (/^\d+$/.test(p1)) return { field: 'p1', msg: T('Nimm bitte nicht nur Ziffern, sondern auch Buchstaben.') };
-      if (p1 !== p2) return { field: 'p2', msg: T('Die beiden Passwörter sind nicht gleich.') };
-      if (!f.get('ok')) return { field: 'ok', msg: T('Bitte bestätige, dass du dir das Passwort notiert hast.') };
-      return '';
-    },
+    validate: async f => e2ePassError(f) || (f.get('ok') ? '' : { field: 'ok', msg: T('Bitte bestätige, dass du dir das Passwort notiert hast.') }),
   });
   if (!fd) return;
   const k = await e2eNew(String(fd.get('p1')));
   // Alles neu hochladen: das Dokument und alle Dateien, diesmal verschlüsselt (überschreibt die alten)
-  patchAcct(pid, { e2e: k, e2eNeed: null, e2eOffAt: null, lastHash: null, mediaDone: [] });
+  patchAcct(pid, { e2e: k, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [] });
   toast('Wird verschlüsselt und abgeglichen …');
   try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Verschlüsselung ist an'); }
   catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen. Er wird später erneut versucht.'); }
@@ -287,8 +331,34 @@ async function acctSync(pid, depth = 0) {
     if (!profile) return false;
     // Verschlüsselt, aber hier fehlt der Schlüssel: nichts hochladen, bis das Passwort eingegeben ist
     if (acct(pid).e2eNeed) throw new CloudError(e2eNeedText(), 423);
+    // 2. Hat ein anderes Gerät inzwischen abgeglichen? Erst zusammenführen, nie blind überschreiben.
+    const st = await sbRpc(pid, 'sync_state');
+    if (st.handle && st.handle !== acct(pid).handle) patchAcct(pid, { handle: st.handle });
+    if ((st.login || null) !== (acct(pid).login || null)) patchAcct(pid, { login: st.login || null });
+    // PIN auf einem anderen Gerät geändert: einmal mit der neuen PIN anmelden, dann gilt sie auch hier
+    if ((Date.parse(st.pin_at) || 0) !== (Date.parse(acct(pid).pinAt) || 0)) {
+      patchAcct(pid, { needLogin: true, pinStale: true });
+      throw new CloudError(T('Deine PIN wurde auf einem anderen Gerät geändert. Melde dich mit der neuen PIN neu an.'), 401);
+    }
+    const rev = st.rev;
+    if (rev !== (acct(pid).rev || 0)) {
+      const r = await sbRpc(pid, 'get_doc');
+      let data = r?.data || null;
+      if (isSealed(data)) data = await e2eOpen(pid, data);
+      // Auf einem anderen Gerät ausgeschaltet: hier auch
+      // Auf einem anderen Gerät ausgeschaltet: nur mit Nachweis, der den Schlüssel braucht. Der Server allein kann die
+      // Verschlüsselung so nicht abschalten.
+      else if (data && acct(pid).e2e && await e2eOffValid(pid, data.e2eOff)) patchAcct(pid, { e2e: null, e2eOld: acct(pid).e2e, e2eOffProof: data.e2eOff, lastHash: null, mediaDone: [] });
+      if (data) {
+        await mergeRemote(pid, data, null, async m => sbMedia(pid, 'GET', m.id), ids => patchAcct(pid, { mediaDone: [...new Set([...(acct(pid).mediaDone || []), ...ids])] }));
+      }
+      patchAcct(pid, { rev: r?.rev || 0, lastHash: null });
+      profile = await DB.get('profiles', pid);
+      if (!profile) return false;
+    }
+    // Dateien erst nach dem Blick auf den Server: Ist dort inzwischen die Verschlüsselung an, gehen sie schon verschlüsselt hoch
     const snap = await DB.snapshotProfile(pid);
-    // 1. Neue Fotos und Sprachmemos, jede Datei einmal
+    // 2b. Neue Fotos und Sprachmemos, jede Datei einmal
     const done = new Set(acct(pid).mediaDone || []);
     for (const m of snap.media) {
       if (done.has(m.id) || !m.blob || leaving.has(pid)) continue;
@@ -305,7 +375,7 @@ async function acctSync(pid, depth = 0) {
       done.add(m.id);
       patchAcct(pid, { mediaDone: [...done] });
     }
-    // 1b. Gelöschte erst nach 10 Minuten auch online entfernen (Zeit für „Rückgängig“)
+    // 2c. Gelöschte erst nach 10 Minuten auch online entfernen (Zeit für „Rückgängig“)
     const t = tombs(pid), have = new Set(snap.media.map(m => m.id));
     for (const id of [...done]) {
       if (have.has(id) || !t[id] || Date.now() - t[id] < 600000) continue;
@@ -313,35 +383,12 @@ async function acctSync(pid, depth = 0) {
       done.delete(id);
       patchAcct(pid, { mediaDone: [...done] });
     }
-    // 2. Hat ein anderes Gerät inzwischen abgeglichen? Erst zusammenführen, nie blind überschreiben.
-    const st = await sbRpc(pid, 'sync_state');
-    if (st.handle && st.handle !== acct(pid).handle) patchAcct(pid, { handle: st.handle });
-    if ((st.login || null) !== (acct(pid).login || null)) patchAcct(pid, { login: st.login || null });
-    // PIN auf einem anderen Gerät geändert: einmal mit der neuen PIN anmelden, dann gilt sie auch hier
-    if ((Date.parse(st.pin_at) || 0) !== (Date.parse(acct(pid).pinAt) || 0)) {
-      patchAcct(pid, { needLogin: true, pinStale: true });
-      throw new CloudError(T('Deine PIN wurde auf einem anderen Gerät geändert. Melde dich mit der neuen PIN neu an.'), 401);
-    }
-    const rev = st.rev;
-    if (rev !== (acct(pid).rev || 0)) {
-      const r = await sbRpc(pid, 'get_doc');
-      let data = r?.data || null;
-      if (isSealed(data)) data = await e2eOpen(pid, data);
-      // Auf einem anderen Gerät ausgeschaltet: hier auch
-      else if (data && acct(pid).e2e && Number(data.e2eOff) > (acct(pid).e2e.since || 0)) patchAcct(pid, { e2e: null, lastHash: null, mediaDone: [] });
-      if (data) {
-        await mergeRemote(pid, data, null, async m => sbMedia(pid, 'GET', m.id), ids => patchAcct(pid, { mediaDone: [...new Set([...(acct(pid).mediaDone || []), ...ids])] }));
-      }
-      patchAcct(pid, { rev: r?.rev || 0, lastHash: null });
-      profile = await DB.get('profiles', pid);
-      if (!profile) return false;
-    }
     // 3. Eigene Fassung hochladen, wenn sich etwas geändert hat
     const doc = serverDoc(profile, await DB.snapshotProfile(pid));
     const hash = await sha256Hex(textBytes(JSON.stringify(doc)));
     if (hash !== acct(pid).lastHash) {
       if (leaving.has(pid) || !(await DB.get('profiles', pid))) return false;
-      const plain = { ...doc, savedAt: new Date().toISOString(), ...(acct(pid).e2eOffAt ? { e2eOff: acct(pid).e2eOffAt } : {}) };
+      const plain = { ...doc, savedAt: new Date().toISOString(), ...(acct(pid).e2eOffProof ? { e2eOff: acct(pid).e2eOffProof } : {}) };
       const res = await sbRpc(pid, 'put_doc', { p_data: acct(pid).e2e ? await e2eSeal(pid, plain) : plain, p_rev: acct(pid).rev || 0 });
       if (res?.error) throw new CloudError(T('Deine Daten sind zu groß für den Abgleich (über 10 MB). Sie bleiben auf diesem Gerät.'), 413);
       if (res?.conflict) { patchAcct(pid, { rev: -1 }); return acctSync(pid, depth + 1); }

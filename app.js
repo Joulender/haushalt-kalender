@@ -599,6 +599,7 @@ function renderApp() {
     <main id="view" class="view view-${S.view}"></main>
     <div id="fab-slot"></div>
     <nav class="tabbar" aria-label="${T('Bereiche')}">
+      <span class="side-logo" aria-hidden="true">Haushalt</span>
       <button class="tab" data-action="tab" data-tab="calendar" aria-label="${T('Kalender')}" aria-current="${S.view === 'calendar' ? 'page' : 'false'}">${ICON.cal}<span>${T('Kalender')}</span></button>
       <button class="tab" data-action="tab" data-tab="diary" aria-label="${T('Tagebuch')}" aria-current="${S.view === 'diary' ? 'page' : 'false'}">${ICON.book}<span>${T('Tagebuch')}</span></button>
       <button class="tab" data-action="tab" data-tab="shared" aria-label="${T('Gemeinsam')}" aria-current="${S.view === 'shared' ? 'page' : 'false'}">${ICON.people}<span>${T('Gemeinsam')}</span></button>
@@ -2715,9 +2716,9 @@ function entryViewHTML(e) {
       ${e.loc ? `<div><dt>${ICON.pin}<span class="sr">${T('Ort')}</span></dt><dd>${esc(e.loc.name)}<div class="ev-btns">${routeBtn(e.loc)}${mapsLink(e.loc, 'btn ghost sm')}</div></dd></div>` : ''}
       ${n.link ? `<div><dt>${ICON.video}<span class="sr">${T('Online-Meeting')}</span></dt><dd><a class="btn soft sm" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${T('Beitreten')}</a></dd></div>` : ''}
     </dl>
-    ${detailsPreview(e) ? `<section class="ev-details" aria-label="${T('Details')}">${detailsPreview(e)}</section>` : ''}
+    ${detailsPreview(e) ? `<section class="ev-details"><h3 class="ev-sub">${T('Details')}</h3>${detailsPreview(e)}</section>` : ''}
   </div>
-  <div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button><button class="btn primary" data-action="entry-view-edit" data-id="${esc(e.id)}">${T('Bearbeiten')}</button></div>`;
+  <div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button>${n.shared && !n.shared.edit ? '' : `<button class="btn primary" data-action="entry-view-edit" data-id="${esc(e.id)}">${T('Bearbeiten')}</button>`}</div>`;
 }
 function openEntry(id) {
   const e = entryById(id);
@@ -2762,10 +2763,16 @@ async function closeNotePage({ ask = true, fromPop = false } = {}) {
     NP.ok = false;
     try { await saveNotePage(npForm()); } finally { if (NP) NP.closing = false; }
     if (!NP) return;
-    // Fehler (steht auf der Seite) oder Rückfrage abgebrochen: offen lassen
-    if (!NP.ok) return;
-    undo = before;
-    ask = false;
+    if (NP.ok) { undo = before; ask = false; }
+    else {
+      // Nicht gespeichert (Fehler steht auf der Seite, oder die Rückfrage wurde abgebrochen): nicht festhalten, sondern fragen
+      NP.closing = true;
+      const drop = await confirmDialog({ title: 'Nicht gespeichert', text: 'Deine Änderungen ließen sich nicht speichern. Der Hinweis steht auf der Seite.', ok: 'Verwerfen', cancel: 'Weiter bearbeiten' });
+      if (!NP) return;
+      NP.closing = false;
+      if (!drop) return;
+      ask = false;
+    }
   }
   if (ask && npDirty()) {
     // Zurück-Geste: den Verlaufseintrag gleich wiederherstellen, damit ein zweites Zurück nur die Frage schließt
@@ -2873,7 +2880,7 @@ function npEntryHTML(e, n) {
         ${e.virtual ? `<p class="help">${T(e.date < todayIso() ? 'Die Uhrzeit gilt nur für diesen vergangenen Termin.' : 'Beim Speichern wählst du, ob das nur hier gilt oder für alle kommenden.')}</p>` : ''}
       </fieldset>`}
       ${typeOf(n) === 'note' && !detailsOf(e) && !sharedDetailsOf(e) ? '' : detailsEditor(e, n)}
-      <p class="help np-auto">${T(isSpecialE(e) ? 'Ort und Details speichern sofort. Alles andere speicherst du mit dem Knopf unten.' : 'Haken, Ort und Details speichern sofort. Uhrzeit und alles andere speicherst du mit dem Knopf unten.')}</p>
+      <p class="help np-auto">${T(isSpecialE(e) ? 'Ort und Details speichern sofort. Alles andere wird beim Schließen gespeichert.' : 'Haken, Ort und Details speichern sofort. Uhrzeit und alles andere werden beim Schließen gespeichert.')}</p>
       <div class="np-row end">
         <button type="button" class="btn danger sm" data-action="delete-entry" data-id="${e.id}">${T(repE(n, e) && hasRule(n) ? (isSpecialE(e) ? 'Tag löschen …' : typeOf(n) === 'task' ? 'Aufgabe löschen …' : typeOf(n) === 'note' ? 'Datum löschen …' : 'Termin löschen …') : isSpecialE(e) ? (e.virtual ? 'Dieses Jahr überspringen' : 'Diesen Tag löschen') : typeOf(n) === 'task' ? (e.virtual ? 'Diese Aufgabe überspringen' : isRange(e) ? 'Ganzen Zeitraum löschen' : 'Nur diese Aufgabe löschen') : typeOf(n) === 'note' ? (e.virtual ? 'Dieses Datum überspringen' : isRange(e) ? 'Ganzen Zeitraum löschen' : 'Nur dieses Datum entfernen') : (e.virtual ? 'Diesen Termin überspringen' : isRange(e) ? 'Ganzen Zeitraum löschen' : 'Nur diesen Termin löschen'))}</button>
       </div>
@@ -2962,7 +2969,7 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
     </div>
     <div class="np-bar">
       <p class="m-error np-err" role="alert"></p>
-      ${n ? `<span class="np-auto" aria-hidden="true">${T('Wird beim Schließen gespeichert')}</span><button type="button" class="btn primary" data-action="np-done">${T('Fertig')}</button>` : `<button class="btn primary" form="np-form" type="submit">${T('Anlegen')}</button>`}
+      ${n ? `<span class="np-saveinfo" id="np-saveinfo">${T('Wird beim Schließen gespeichert')}</span><button type="button" class="btn primary" data-action="np-done" aria-describedby="np-saveinfo">${T('Fertig')}</button>` : `<button class="btn primary" form="np-form" type="submit">${T('Anlegen')}</button>`}
     </div>
   </div>`;
   const f = npForm();
