@@ -2444,3 +2444,21 @@ form:has([name=ntype][value=event]:checked) .allday-row.only-event { display: fl
 .ev-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; }
 .ev-tools .btn svg { width: 16px; height: 16px; }
 .btn.danger-t { color: var(--danger, #c0392b); }
+
+/* Kalender: Heute springt, Woche am Handy als Raster (hk-v66) */
+.today-jump { min-height: 40px; padding: 0 12px; margin-right: 4px; font-weight: 650; }
+.wk-style { flex: none; }
+.wk-style svg { width: 22px; height: 22px; }
+@media (max-width: 899px) {
+  .wgrid .wg-row { grid-template-columns: 34px repeat(7, minmax(0, 1fr)); }
+  .wgrid .wg-gut { font-size: 9.5px; padding-right: 3px; }
+  .wgrid .wg-day .wd { font-size: 11px; }
+  .wgrid .wg-ev { padding: 1px 3px; font-size: 10.5px; margin-left: 1px; border-radius: 4px; }
+  .wgrid .wg-ev small, .wgrid .wg-ev .wg-loc { display: none; }
+  .wgrid .wg-ev b { white-space: normal; overflow-wrap: anywhere; }
+  .wgrid .wg-allc { padding: 2px; --pad: 2px; }
+  .wgrid .wg-allc .chip { font-size: 10px; }
+  .wgrid .wg-day { flex-direction: column; gap: 0; padding: 4px 0; }
+  .wgrid .wg-day .wn { font-size: 17px; }
+  .wgrid .wg-all .wg-gut { font-size: 0; }
+}
