@@ -6,7 +6,8 @@ on:
     branches: [main]
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    # Fest auf 24.04: Auf dem neuesten Runner scheiterte die Installation der Browser-Pakete (Microsoft-Paketquelle 403)
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -14,6 +15,8 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      # Eine kaputte Fremd-Paketquelle soll die Installation nicht aufhalten
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
       - run: npx playwright install --with-deps chromium
       - run: npm test
         env:
