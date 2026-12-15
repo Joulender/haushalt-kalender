@@ -2753,6 +2753,20 @@ function retSelector(el) {
 
 async function closeNotePage({ ask = true, fromPop = false } = {}) {
   if (!NP || NP.closing) return;
+  let undo = null;
+  // Bestehender Eintrag: beim Schließen automatisch speichern (mit Rückgängig), statt nach Verwerfen zu fragen
+  if (ask && npDirty() && NP.noteId && noteById(NP.noteId)) {
+    if (fromPop) { history.pushState({ hk: 'page' }, ''); fromPop = false; }
+    NP.closing = true;
+    const before = npUndoSnap(NP.noteId);
+    NP.ok = false;
+    try { await saveNotePage(npForm()); } finally { if (NP) NP.closing = false; }
+    if (!NP) return;
+    // Fehler (steht auf der Seite) oder Rückfrage abgebrochen: offen lassen
+    if (!NP.ok) return;
+    undo = before;
+    ask = false;
+  }
   if (ask && npDirty()) {
     // Zurück-Geste: den Verlaufseintrag gleich wiederherstellen, damit ein zweites Zurück nur die Frage schließt
     if (fromPop) { history.pushState({ hk: 'page' }, ''); fromPop = false; }
@@ -2773,6 +2787,26 @@ async function closeNotePage({ ask = true, fromPop = false } = {}) {
   refreshAll();
   const back = ret?.isConnected ? ret : retSel && document.querySelector(retSel);
   back?.focus?.({ preventScroll: true });
+  if (undo) toast(T('Gespeichert'), undo.restore);
+}
+
+// Stand eines Eintrags vor dem automatischen Speichern, für „Rückgängig“
+// (die Notiz und alle ihre Termine; was beim Speichern neu dazukam, geht wieder weg)
+function npUndoSnap(noteId) {
+  const n = noteById(noteId);
+  if (!n || n.shared) return null;
+  const note = structuredClone(n), entries = S.entries.filter(e => e.noteId === noteId).map(e => structuredClone(e));
+  const had = new Set(entries.map(e => e.id));
+  return {
+    restore: async () => {
+      const gone = S.entries.filter(e => e.noteId === noteId && !had.has(e.id)).map(e => e.id);
+      await DB.put('notes', note);
+      await DB.bulk('entries', { put: entries, del: gone });
+      await loadProfileData();
+      refreshAll();
+      if (NP && NP.noteId === noteId) renderNotePage({ fresh: true });
+    },
+  };
 }
 
 // Zeile in „Alle Termine“: antippen zeigt den Termin oben unter „Dieser Termin“
@@ -2928,7 +2962,7 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
     </div>
     <div class="np-bar">
       <p class="m-error np-err" role="alert"></p>
-      <button class="btn primary" form="np-form" type="submit"${ro && !e ? ' hidden' : ''}>${T(n ? 'Änderungen speichern' : 'Anlegen')}</button>
+      ${n ? `<span class="np-auto" aria-hidden="true">${T('Wird beim Schließen gespeichert')}</span><button type="button" class="btn primary" data-action="np-done">${T('Fertig')}</button>` : `<button class="btn primary" form="np-form" type="submit">${T('Anlegen')}</button>`}
     </div>
   </div>`;
   const f = npForm();
@@ -3082,7 +3116,7 @@ async function saveNotePageNow(f) {
   const vDate = vFut && isDay(newDate) && newDate !== e.date;
   const vTime = vFut && timeChanged;
   if (vDate && S.entries.some(x => x.noteId === e.noteId && x.date === newDate)) return fail('An diesem Tag ist dieser Eintrag schon eingetragen.', '[name=edate]');
-  if (!noteChanged && !timeChanged && !dateChanged && !vDate) { toast(T('Nichts geändert')); return; }
+  if (!noteChanged && !timeChanged && !dateChanged && !vDate) { NP.ok = true; if (!NP.closing) toast(T('Nichts geändert')); return; }
   let scope = null;
   if (vDate || vTime) {
     if (noteRO) return fail('Diesen Eintrag kann nur {n} ändern.'.replace('{n}', n.shared?.owner || ''));
@@ -3130,6 +3164,7 @@ async function saveNotePageNow(f) {
   }
   refreshAll();
   renderNotePage({ fresh: true });
+  if (NP) NP.ok = true;
   toast(T(msg));
 }
 
@@ -6912,6 +6947,7 @@ const actions = {
     openNotePage({ date: S.selected, type: 'event', time: { from: `${pad(h)}:00`, to: h < 23 ? `${pad(h + 1)}:00` : '23:59' } });
   },
   'entry-edit': el => openEntry(el.dataset.id),
+  'np-done': () => closeNotePage(),
   'entry-view-edit': el => { const id = el.dataset.id; closeModal(); openNotePage({ entryId: id }); },
   'entry-time-clear': el => setEntryTime(el.dataset.id, null),
   // Tag: vorhandene Notiz mit einem Tipp eintragen (heute/früher erledigt, in der Zukunft geplant), ohne Uhrzeit
@@ -6999,7 +7035,7 @@ async function onceAdding(fn) {
 }
 
 const submits = {
-  'np-save': form => saveNotePage(form),
+  'np-save': form => { if (form.dataset.id) closeNotePage(); else saveNotePage(form); },
   'entry-time': form => {
     const fd = new FormData(form);
     const from = fd.get('from') || '', to = fd.get('to') || '';

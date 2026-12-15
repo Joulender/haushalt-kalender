@@ -1598,4 +1598,6 @@ const EN = {
   'Gruppen': 'Groups',
   '1 Einladung': '1 invitation',
   '{n} Einladungen': '{n} invitations',
+  // Automatisch speichern (hk-v59)
+  'Wird beim Schließen gespeichert': 'Saved when you close',
 };

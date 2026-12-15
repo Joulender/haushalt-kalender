@@ -2405,3 +2405,6 @@ button.diary-date { font: inherit; color: inherit; background: none; }
   .view { padding-bottom: calc(var(--safe-b) + 32px); }
   #fab-slot .fab { right: max(16px, calc((100vw - var(--side-w) - 1080px) / 2 + 16px)); }
 }
+
+/* ================= Automatisch speichern (hk-v59) ================= */
+.np-auto { color: var(--muted); font-size: 13px; margin-right: auto; align-self: center; }
