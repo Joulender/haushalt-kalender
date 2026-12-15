@@ -1,15 +1,7 @@
 // Echtzeit-Abgleich und Geräte-Übersicht, mit nachgebautem Server (kein echtes Supabase)
 const { test, expect } = require('@playwright/test');
-const { openApp, createProfile } = require('./helpers');
+const { openApp, createProfile, fakeAccount } = require('./helpers');
 
-async function fakeAccount(page) {
-  await page.route('**/fake/**', r => r.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
-  await page.evaluate(() => {
-    localStorage.setItem('hk.sb.url', JSON.stringify(location.origin + '/fake'));
-    localStorage.setItem('hk.sb.key', JSON.stringify('k'));
-    localStorage.setItem(`hk.acct.${S.profile.id}`, JSON.stringify({ uid: '11111111-1111-1111-1111-111111111111', handle: 'testi', login: 'a@b.c', at: 'x', rt: 'y', exp: Date.now() + 3600e3 }));
-  });
-}
 
 test('Echtzeit: meldet sich an, gleicht bei Klopfzeichen ab und klopft nach eigener Änderung', async ({ page }) => {
   const got = [];

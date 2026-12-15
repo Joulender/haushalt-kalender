@@ -51,4 +51,14 @@ async function save(page) {
   await page.click('button[form="np-form"][type="submit"]');
 }
 
-module.exports = { openApp, createProfile, typePin, reloadAndUnlock, startNew, save };
+// Konto auf einem nachgebauten Server (localhost/fake), ohne echtes Supabase
+async function fakeAccount(page) {
+  await page.route('**/fake/**', r => r.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+  await page.evaluate(() => {
+    localStorage.setItem('hk.sb.url', JSON.stringify(location.origin + '/fake'));
+    localStorage.setItem('hk.sb.key', JSON.stringify('k'));
+    localStorage.setItem(`hk.acct.${S.profile.id}`, JSON.stringify({ uid: '11111111-1111-1111-1111-111111111111', handle: 'testi', login: 'a@b.c', at: 'x', rt: 'y', exp: Date.now() + 3600e3 }));
+  });
+}
+
+module.exports = { fakeAccount, openApp, createProfile, typePin, reloadAndUnlock, startNew, save };

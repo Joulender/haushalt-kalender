@@ -314,6 +314,7 @@ Object.assign(actions, {
 
 // Einträge im Profilmenü (Reiter „Konto“, Abschnitt „Sicherung und Daten“)
 const extrasMenuHTML = () => `
+        ${typeof hasAcct === 'function' && hasAcct() ? `<button class="mitem" data-action="subs"><span>${T('Kalender abonnieren')}<small class="msub">${T('Schul-, Müll- oder Arbeitskalender über einen Link, bleibt aktuell')}</small></span></button>` : ''}
         <button class="mitem" data-action="my-data"><span>${T('Alle meine Daten herunterladen')}<small class="msub">${T('Konto, Freunde, Gruppenbeiträge, Termine, Tagebuch und Fotos als ZIP')}</small></span></button>
         <button class="mitem" data-action="feedback"><span>${T('Problem melden')}<small class="msub">${T('Optional mit Fehlerprotokoll, ohne deine Inhalte')}</small></span></button>`;
 
@@ -611,3 +612,194 @@ document.addEventListener('visibilitychange', () => {
   else rtRefresh().catch(() => {});
 });
 setTimeout(() => rtRefresh().catch(() => {}), 3000);
+
+/* ---------- Kalender-Abos (.ics-Link) ---------- */
+// Ein Abo: { id, url, name, color, at, count, err }. Die Liste gehört zu diesem Gerät (hk.subs.<pid>); die Termine selbst
+// werden normale Notizen und Einträge mit fester ID, darum landen sie per Abgleich auch auf den anderen Geräten, ohne doppelt zu werden.
+// Abgerufen wird über die Server-Funktion „ics“, darum nur mit Konto.
+const SUB_PAST = 30, SUB_AHEAD = 365, SUB_MAX = 1500, SUB_EVERY = 12 * 3600e3;
+const subsKey = () => `hk.subs.${S.profile?.id}`;
+const subsList = () => (S.profile ? store.get(subsKey(), []) : []);
+const subsSave = l => store.set(subsKey(), l);
+const subUrl = raw => {
+  let s = String(raw || '').trim().replace(/^webcals?:\/\//i, 'https://');
+  if (!s) return null;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = `https://${s}`;
+  try { const u = new URL(s); return u.protocol === 'https:' && u.hostname.includes('.') ? u.href : null; } catch { return null; }
+};
+async function subHash(s) {
+  const b = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  return [...b].slice(0, 10).map(x => x.toString(16).padStart(2, '0')).join('');
+}
+class SubError extends Error {}
+async function subFetch(url) {
+  // Über die eigene Server-Funktion: Die App selbst darf wegen ihrer Sicherheitsregeln (CSP) keine fremden Server abfragen
+  const pid = S.profile?.id;
+  if (!(typeof acct === 'function' && acct(pid))) throw new SubError(T('Dieser Kalender lässt sich nur mit Konto abonnieren (Profilmenü → Konto).'));
+  const res = await sbFetch('/functions/v1/ics', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await sbToken(pid)}` }, body: JSON.stringify({ url }) });
+  if (res.ok) return res.text();
+  let e = null;
+  try { e = (await res.json())?.error; } catch { /* leer */ }
+  if (res.status === 404 && !e) throw new SubError(T('Kalender-Abos sind auf dem Server noch nicht eingerichtet.'));
+  throw new SubError(({
+    url: T('Diese Adresse geht nicht. Nötig ist ein öffentlicher Link mit https:// oder webcal://.'),
+    size: T('Der Kalender ist zu groß (höchstens 3 MB).'),
+    notics: T('Unter diesem Link steht kein Kalender (.ics).'),
+    timeout: T('Der Kalender-Server antwortet nicht.'),
+  })[e] || T('Der Kalender ließ sich gerade nicht laden.'));
+}
+// Kalender → gewünschte Notizen und Einträge (alles mit fester ID)
+async function subPlan(sub, text) {
+  const cal = parseIcs(text, sub.name);
+  const items = icsItems(cal);
+  const today = todayIso(), from = iso(addDays(parse(today), -SUB_PAST)), to = iso(addDays(parse(today), SUB_AHEAD));
+  const notes = new Map(), entries = new Map();
+  const add = async (it, date, end) => {
+    if (entries.size >= SUB_MAX) return;
+    if ((end || date) < from || date > to) return;
+    const nid = `sub-${sub.id}-${await subHash(it.title.toLowerCase())}`;
+    if (!notes.has(nid)) notes.set(nid, { title: it.title, time: !!it.time });
+    const time = end ? null : it.time || null;
+    const id = `sub-${sub.id}-${await subHash(JSON.stringify([nid, date, end, time, it.details || '']))}`;
+    entries.set(id, { id, noteId: nid, date, end, time, details: it.details || '' });
+  };
+  for (const it of items) {
+    if (!it.rule) { await add(it, it.date, it.end || null); continue; }
+    const r = it.rule;
+    for (let d = parse(r.start > from ? r.start : from); iso(d) <= to && (!r.until || iso(d) <= r.until); d = addDays(d, 1)) {
+      const ds = iso(d);
+      if (occursRaw(r, ds) && !it.skips.has(ds)) await add(it, ds, null);
+    }
+  }
+  return { name: cal.name, notes, entries };
+}
+async function subApply(sub, plan) {
+  const pid = S.profile.id, today = todayIso();
+  const gone = [];
+  // Was nicht mehr im Kalender steht, verschwindet (auch auf den anderen Geräten)
+  for (const e of S.entries.filter(x => x.sub === sub.id && !plan.entries.has(x.id))) { await DB.del('entries', e.id); gone.push(e.id); }
+  const goneSet = new Set(gone);
+  S.entries = S.entries.filter(e => !goneSet.has(e.id));
+  for (const n of S.notes.filter(x => x.sub === sub.id && !plan.notes.has(x.id) && !S.entries.some(e => e.noteId === x.id))) { await DB.del('notes', n.id); gone.push(n.id); }
+  const goneN = new Set(gone);
+  S.notes = S.notes.filter(n => !goneN.has(n.id));
+  if (typeof addTombs === 'function') addTombs(pid, gone);
+  let added = 0;
+  for (const [nid, x] of plan.notes) {
+    if (S.notes.some(n => n.id === nid)) continue;
+    const n = { id: nid, profileId: pid, title: x.title.slice(0, 60), color: sub.color, recur: null, sub: sub.id, createdAt: Date.now() };
+    n.type = x.time ? 'event' : autoType(n);
+    await DB.put('notes', n);
+    S.notes.push(n);
+  }
+  S.notes.sort((a, b) => a.title.localeCompare(b.title, 'de'));
+  for (const [id, x] of plan.entries) {
+    if (S.entries.some(e => e.id === id)) continue;
+    const e = { id, profileId: pid, noteId: x.noteId, date: x.date, status: !x.end && x.date < today ? 'done' : 'planned', sub: sub.id, createdAt: Date.now() };
+    if (x.end) e.end = x.end;
+    else if (x.time) { e.time = x.time; e.timeAt = Date.now(); }
+    if (x.details) { e.details = x.details; e.detailsAt = Date.now(); }
+    await DB.put('entries', e);
+    S.entries.push(e);
+    added++;
+  }
+  return { added, removed: gone.length };
+}
+async function subRefresh(id, { quiet = false } = {}) {
+  const sub = subsList().find(x => x.id === id);
+  if (!sub) return null;
+  let res = null, err = '';
+  try {
+    const plan = await subPlan(sub, await subFetch(sub.url));
+    res = await subApply(sub, plan);
+    if (!sub.named && plan.name) sub.name = plan.name.slice(0, 60);
+    sub.count = plan.entries.size;
+  } catch (e) {
+    err = e instanceof SubError ? e.message : T('Der Kalender ließ sich gerade nicht lesen.');
+    if (!(e instanceof SubError)) console.warn(e);
+  }
+  const l = subsList().map(x => (x.id === id ? { ...x, name: sub.name, count: sub.count, at: Date.now(), err } : x));
+  subsSave(l);
+  if (res && (res.added || res.removed)) { refreshAll(); if (typeof cloudSoon === 'function') cloudSoon(); }
+  if (!quiet && err) toast(err);
+  return res;
+}
+async function subsRefreshDue() {
+  if (!S.profile || !navigator.onLine) return;
+  for (const s of subsList()) if (Date.now() - (s.at || 0) > SUB_EVERY) await subRefresh(s.id, { quiet: true });
+}
+async function subRemove(id) {
+  const sub = subsList().find(x => x.id === id);
+  if (!sub) return;
+  const ok = await confirmDialog({ title: T('Abo beenden?'), text: T('Die Termine aus „{n}“ verschwinden aus dem Kalender, auch auf deinen anderen Geräten.', { n: esc(sub.name) }), ok: 'Beenden' });
+  if (!ok) return;
+  subsSave(subsList().filter(x => x.id !== id));
+  await subApply(sub, { notes: new Map(), entries: new Map() });
+  // Notizen, an denen noch eigene Einträge hängen, bleiben als normale Notizen
+  for (const n of S.notes.filter(x => x.sub === id)) { delete n.sub; await DB.put('notes', n); }
+  refreshAll();
+  if (typeof cloudSoon === 'function') cloudSoon();
+}
+function subsDialogHTML() {
+  const l = subsList();
+  return `<h2 class="m-title">${T('Kalender abonnieren')}</h2>
+    ${l.length ? `<ul class="sub-list">${l.map(s => `<li class="sub-row" style="--c:${colorOf(s.color)}"><i></i><span><b>${esc(s.name)}</b>
+      <small>${esc(new URL(s.url).hostname)} · ${s.err ? `<span class="sub-err">${esc(s.err)}</span>` : s.at ? T('{c} Termine, aktualisiert {d}', { c: s.count || 0, d: new Date(s.at).toLocaleString(LOC(), { dateStyle: 'short', timeStyle: 'short' }) }) : T('Wird geladen …')}</small></span>
+      <button type="button" class="btn soft sm" data-sub-go="${esc(s.id)}">${T('Aktualisieren')}</button><button type="button" class="btn soft sm" data-sub-del="${esc(s.id)}">${T('Beenden')}</button></li>`).join('')}</ul>` : ''}
+    <form class="sub-add">
+      <div class="field"><label for="sub-url">${T('Link zum Kalender')}</label><input id="sub-url" name="url" type="text" inputmode="url" placeholder="webcal://… / https://….ics" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="field"><label for="sub-name">${T('Name (optional)')}</label><input id="sub-name" name="name" maxlength="60" autocomplete="off"></div>
+      <p class="help">${T('Den Link findest du zum Beispiel in Google Kalender unter Einstellungen → Kalender → „Öffentliche Adresse im iCal-Format“ oder in Apple Kalender unter „Teilen“ → „Öffentlicher Kalender“. Änderungen kommen aus dem Original-Kalender. Aktualisiert wird beim Öffnen der App, höchstens alle 12 Stunden.')}</p>
+      <div class="m-actions"><button type="button" class="btn soft" data-action="close-modal">${T('Fertig')}</button><button class="btn primary">${T('Abonnieren')}</button></div>
+    </form>`;
+}
+function subsDialog() {
+  openModal(`<div class="subs-box">${subsDialogHTML()}</div>`);
+  const box = $('.subs-box', modalLayer);
+  const redraw = () => { if (box.isConnected) box.innerHTML = subsDialogHTML(); };
+  box.addEventListener('click', async ev => {
+    const go = ev.target.closest('[data-sub-go]'), del = ev.target.closest('[data-sub-del]');
+    if (go) { go.disabled = true; const r = await subRefresh(go.dataset.subGo); if (r) toast(T('{c} neu, {r} entfernt', { c: r.added, r: r.removed })); redraw(); }
+    if (del) { await subRemove(del.dataset.subDel); if (!box.isConnected) subsDialog(); else redraw(); }
+  });
+  box.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target), url = subUrl(fd.get('url')), name = String(fd.get('name') || '').trim();
+    if (!url) { toast(T('Diese Adresse geht nicht. Nötig ist ein öffentlicher Link mit https:// oder webcal://.')); return; }
+    if (subsList().some(x => x.url === url)) { toast(T('Diesen Kalender hast du schon abonniert.')); return; }
+    const sub = { id: uid().replace(/-/g, '').slice(0, 12), url, name: name || new URL(url).hostname, named: !!name, color: nextColor(), at: 0, count: 0, err: '' };
+    subsSave([...subsList(), sub]);
+    redraw();
+    const r = await subRefresh(sub.id);
+    if (r) toast(T('{c} Termine abonniert', { c: r.added }));
+    else { subsSave(subsList().filter(x => x.id !== sub.id)); }
+    redraw();
+  });
+}
+actions.subs = () => subsDialog();
+setTimeout(() => subsRefreshDue().catch(() => {}), 8000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) subsRefreshDue().catch(() => {}); });
+if (typeof EN === 'object') Object.assign(EN, {
+  'Kalender abonnieren': 'Subscribe to a calendar',
+  'Schul-, Müll- oder Arbeitskalender über einen Link, bleibt aktuell': 'School, bin collection or work calendar via a link, stays up to date',
+  'Dieser Kalender lässt sich nur mit Konto abonnieren (Profilmenü → Konto).': 'This calendar can only be subscribed to with an account (profile menu → Account).',
+  'Kalender-Abos sind auf dem Server noch nicht eingerichtet.': 'Calendar subscriptions are not set up on the server yet.',
+  'Diese Adresse geht nicht. Nötig ist ein öffentlicher Link mit https:// oder webcal://.': 'This address doesn’t work. It needs to be a public link starting with https:// or webcal://.',
+  'Der Kalender ist zu groß (höchstens 3 MB).': 'The calendar is too large (3 MB at most).',
+  'Unter diesem Link steht kein Kalender (.ics).': 'There is no calendar (.ics) at this link.',
+  'Der Kalender-Server antwortet nicht.': 'The calendar server is not responding.',
+  'Der Kalender ließ sich gerade nicht laden.': 'The calendar couldn’t be loaded right now.',
+  'Der Kalender ließ sich gerade nicht lesen.': 'The calendar couldn’t be read right now.',
+  'Abo beenden?': 'End subscription?',
+  'Die Termine aus „{n}“ verschwinden aus dem Kalender, auch auf deinen anderen Geräten.': 'The events from “{n}” will disappear from the calendar, on your other devices too.',
+  'Beenden': 'End',
+  '{c} Termine, aktualisiert {d}': '{c} events, updated {d}',
+  'Aktualisieren': 'Refresh',
+  'Link zum Kalender': 'Calendar link',
+  'Name (optional)': 'Name (optional)',
+  'Den Link findest du zum Beispiel in Google Kalender unter Einstellungen → Kalender → „Öffentliche Adresse im iCal-Format“ oder in Apple Kalender unter „Teilen“ → „Öffentlicher Kalender“. Änderungen kommen aus dem Original-Kalender. Aktualisiert wird beim Öffnen der App, höchstens alle 12 Stunden.': 'You can find the link in Google Calendar under Settings → your calendar → “Public address in iCal format”, or in Apple Calendar under “Share” → “Public Calendar”. Changes come from the original calendar. It is refreshed when the app opens, at most every 12 hours.',
+  'Abonnieren': 'Subscribe',
+  '{c} neu, {r} entfernt': '{c} new, {r} removed',
+  'Diesen Kalender hast du schon abonniert.': 'You are already subscribed to this calendar.',
+  '{c} Termine abonniert': '{c} events subscribed',
+});
