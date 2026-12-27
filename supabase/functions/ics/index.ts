@@ -33,6 +33,24 @@ export function safeUrl(raw: unknown): URL | null {
   return u;
 }
 
+// Zeigt der Name auf eine interne Adresse? (öffentlicher Name, der auf 127.0.0.1, 10.x, 169.254.x … verweist)
+export function privateIp(ip: string): boolean {
+  const s = ip.toLowerCase();
+  const m = /^(?:::ffff:)?(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(s);
+  if (m) {
+    const [a, b, c] = m.slice(1).map(Number);
+    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b < 32) || (a === 192 && (b === 168 || (b === 0 && c === 0))) || (a === 198 && (b === 18 || b === 19));
+  }
+  return s === '::' || s === '::1' || /^f[cd]/.test(s) || /^fe[89ab]/.test(s) || s.startsWith('::ffff:') || s.startsWith('64:ff9b:');
+}
+async function pointsInside(host: string): Promise<boolean> {
+  const D = (globalThis as any).Deno;
+  if (typeof D?.resolveDns !== 'function') return false;
+  const ask = (type: string) => Promise.race([D.resolveDns(host, type), new Promise((_, no) => setTimeout(() => no(new Error('dns')), 3000))]).catch(() => []) as Promise<string[]>;
+  return (await Promise.all([ask('A'), ask('AAAA')])).flat().some(privateIp);
+}
+
 async function readCapped(res: Response): Promise<string | null> {
   const reader = res.body?.getReader();
   if (!reader) return null;
@@ -69,6 +87,7 @@ export async function handle(req: Request): Promise<Response> {
   const timer = setTimeout(() => ctl.abort(), 10000);
   try {
     for (let hop = 0; hop < 4; hop++) {
+      if (await pointsInside(u.hostname)) return json({ error: 'url' }, 400);
       const res = await fetch(u, { redirect: 'manual', signal: ctl.signal, headers: { Accept: 'text/calendar, text/plain;q=0.8, */*;q=0.1', 'User-Agent': 'Haushalt-Kalender (Kalender-Abo)' } });
       if (res.status >= 300 && res.status < 400) {
         const next = safeUrl(new URL(res.headers.get('location') || '', u).href);

@@ -40,3 +40,34 @@
 .sub-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sub-row small { display: block; color: var(--muted); }
 .sub-row i { width: 12px; height: 12px; border-radius: 50%; background: var(--c); flex: 0 0 auto; }
+
+/* ---------- Gruppen: Speicher pro Person und Aufräumen (hk-v74) ---------- */
+.gm-store { margin: 8px 2px 0; }
+.gm-sl { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.gm-sl li { display: grid; grid-template-columns: minmax(70px, 30%) 1fr auto; align-items: center; gap: 10px; font-size: 14px; }
+.gm-sl-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gm-sl-b { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.gm-sl-b i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.gm-sl small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.gm-space ~ [data-gm-act="files"] { margin-top: 12px; }
+.gm-fl { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.gm-fl .btn { flex: none; }
+.dev-box .m-actions { margin-top: 16px; }
+/* „Heute“-Fenster nur mit Terminen: keine Lücke, wo sonst das Kästchen zum Abhaken steht */
+.tp-list:not(:has(.check)) .tp-chk-ph { display: none; }
+.gm-fl li { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.gm-fth { flex: none; width: 52px; height: 52px; border-radius: 12px; background: var(--surface-2); display: grid; place-items: center; overflow: hidden; }
+.gm-fth img { width: 100%; height: 100%; object-fit: cover; }
+.gm-fth img:not([src]) { visibility: hidden; }
+.gm-fth svg { width: 24px; height: 24px; fill: none; stroke: var(--muted); stroke-width: 1.7; stroke-linecap: round; }
+.gm-ftx { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 15px; }
+.gm-ftx small { color: var(--muted); }
+
+/* Größere Tippflächen auf Touch-Geräten: die Optik bleibt, die Fläche reicht unsichtbar bis 44 px */
+@media (pointer: coarse) {
+  .cf-types { padding-block: 6px; margin-block: -10px 6px; }
+  .cf-type { position: relative; }
+  .cf-type::after { content: ''; position: absolute; inset: 50% -3px auto; height: 46px; transform: translateY(-50%); }
+  .hol-sel { min-height: 44px; }
+  .menu-legal { padding: 13px 0; }
+}

@@ -374,7 +374,7 @@ if (typeof EN === 'object') Object.assign(EN, {
 
 /* ---------- Angemeldete Geräte ---------- */
 // Jede Installation hat eine zufällige Geräte-ID (gilt für alle Profile auf diesem Gerät) und einen groben Namen.
-// Abmelden eines anderen Geräts: Es meldet sich beim nächsten Kontakt selbst ab, seine Gruppenschlüssel sind sofort weg.
+// Abmelden eines anderen Geräts: Der Server beendet dessen Sitzung sofort (ab hk-v74), seine Gruppenschlüssel sind weg.
 // „Alle anderen abmelden“ beendet zusätzlich sofort alle anderen Sitzungen auf dem Server.
 const devId = () => { let d = store.get('hk.devId', null); if (!d) { d = uid(); store.set('hk.devId', d); } return d; };
 function devLabel() {
@@ -384,12 +384,16 @@ function devLabel() {
   const app = matchMedia('(display-mode: standalone)').matches || navigator.standalone ? ` (${T('App')})` : '';
   return `${os}${br ? ` · ${br}` : ''}${app}`;
 }
-const devSeenKey = pid => `hk.devSeen.${pid}`;
+const devSeenKey = pid => `hk.devSeen.${pid}`, devSidKey = pid => `hk.devSid.${pid}`;
+const sessId = at => { try { return JSON.parse(atob(at.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).session_id || ''; } catch { return ''; } };
 async function devSeen(force = false) {
   const p = S.profile;
   if (!p || S.screen !== 'app' || !navigator.onLine || typeof acct !== 'function' || !acct(p.id) || acct(p.id).needLogin) return;
-  if (!force && Date.now() - store.get(devSeenKey(p.id), 0) < 3600000) return;
+  // Nach jeder neuen Anmeldung sofort melden: So kennt der Server die Sitzung dieses Geräts und kann sie beenden
+  const sid = sessId(acct(p.id).at);
+  if (!force && Date.now() - store.get(devSeenKey(p.id), 0) < 3600000 && sid === store.get(devSidKey(p.id), '')) return;
   store.set(devSeenKey(p.id), Date.now());
+  store.set(devSidKey(p.id), sid);
   const gk = typeof GK !== 'undefined' && GK.pid === p.id ? GK.me?.dev || null : null;
   let r;
   try { r = await sbRpc(p.id, 'dev_seen', { p_device: devId(), p_label: devLabel(), p_gk: gk }); } catch { return; } // ohne Server-Update: still weiter
@@ -422,13 +426,13 @@ async function devicesDialog() {
   if (!box) return;
   box.innerHTML = `<h2 class="m-title">${T('Angemeldete Geräte')}</h2>
     <ul class="dev-list">${(list || []).map(d => `<li class="dev-row"><span><b>${esc(d.label || T('Gerät'))}</b>${d.id === me ? ` <span class="dev-this">${T('Dieses Gerät')}</span>` : ''}<small>${T('Zuletzt aktiv {d}', { d: relDays(d.seen_at) })} · ${T('seit {d}', { d: new Date(d.created_at).toLocaleDateString(LOC()) })}</small></span>${d.id === me ? '' : `<button type="button" class="btn soft sm" data-dev-out="${esc(d.id)}">${T('Abmelden')}</button>`}</li>`).join('')}</ul>
-    <p class="help">${T('Ein abgemeldetes Gerät meldet sich beim nächsten Öffnen der App ab. Handy verloren? Dann „Alle anderen Geräte abmelden“: das wirkt sofort.')}</p>
+    <p class="help">${T('Ein abgemeldetes Gerät kommt nicht mehr an dein Konto. Was schon auf dem Gerät gespeichert ist, bleibt dort, geschützt durch die Gerätesperre und deine PIN. Handy verloren? Dann „Alle anderen Geräte abmelden“ und danach die PIN ändern.')}</p>
     <div class="m-actions"><button type="button" class="btn danger sm" data-dev-all>${T('Alle anderen Geräte abmelden')}</button><button class="btn primary" data-action="close-modal">${T('Fertig')}</button></div>`;
   box.addEventListener('click', async ev => {
     const one = ev.target.closest('[data-dev-out]'), all = ev.target.closest('[data-dev-all]');
     if (one) {
       one.disabled = true;
-      try { await sbRpc(pid, 'dev_revoke', { p_device: one.dataset.devOut }); one.closest('li').remove(); toast('Gerät abgemeldet'); }
+      try { const r = await sbRpc(pid, 'dev_revoke', { p_device: one.dataset.devOut }); one.closest('li').remove(); toast(r?.now === false ? 'Das Gerät wird abgemeldet, sobald es das nächste Mal online ist' : 'Gerät abgemeldet'); }
       catch (e) { one.disabled = false; toast(e?.message || 'Hat nicht geklappt'); }
     }
     if (all) {
@@ -455,7 +459,8 @@ Object.assign(EN, {
   'seit {d}': 'since {d}',
   'heute': 'today', 'gestern': 'yesterday', 'vor {n} Tagen': '{n} days ago',
   'Gerät': 'Device', 'App': 'app',
-  'Ein abgemeldetes Gerät meldet sich beim nächsten Öffnen der App ab. Handy verloren? Dann „Alle anderen Geräte abmelden“: das wirkt sofort.': 'A signed-out device signs itself out the next time the app is opened. Lost your phone? Use “Sign out all other devices”: that takes effect immediately.',
+  'Ein abgemeldetes Gerät kommt nicht mehr an dein Konto. Was schon auf dem Gerät gespeichert ist, bleibt dort, geschützt durch die Gerätesperre und deine PIN. Handy verloren? Dann „Alle anderen Geräte abmelden“ und danach die PIN ändern.': 'A signed-out device can no longer reach your account. What is already stored on the device stays there, protected by the device lock and your PIN. Lost your phone? Use “Sign out all other devices” and then change your PIN.',
+  'Das Gerät wird abgemeldet, sobald es das nächste Mal online ist': 'The device will be signed out the next time it is online',
   'Alle anderen Geräte abmelden': 'Sign out all other devices',
   'Alle anderen Geräte abmelden?': 'Sign out all other devices?',
   'Auf allen anderen Geräten musst du dich danach mit deiner PIN neu anmelden. Dieses Gerät bleibt angemeldet.': 'You will need to sign in again with your PIN on all other devices. This device stays signed in.',

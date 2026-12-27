@@ -1327,10 +1327,10 @@ function notesListHTML(type) {
   const soon = type ? [] : specialList(30);
 
   return `
-    <section class="sec">
+    ${mine.length ? `<section class="sec">
       <div class="sec-head"><h2>${T('Offen')}</h2>${open.length ? `<span class="count">${open.length}</span>` : ''}${S.notes.length && !$('#fab-slot') ? `<button class="btn primary sm" data-action="new-note">${ICON.plus}${T('Neu')}</button>` : ''}</div>
       ${openList}
-    </section>
+    </section>` : ''}
     ${soon.length ? `<section class="sec">
       <div class="sec-head"><h2>${T('Demnächst')}</h2><span class="count">${soon.length}</span></div>
       <ul class="sp-list">${soon.map(([n, d]) => specialRow(n, d)).join('')}</ul>
@@ -3647,18 +3647,18 @@ function todayPopup(tries = 0, first = null) {
   if (S.screen !== 'app' || !S.profile || !todayPopOn() || !sheetLayer.hidden || !pageLayer.hidden) return;
   // Großer Bildschirm: Die Tagesleiste rechts zeigt dasselbe schon, ein Fenster davor wäre doppelt
   if (!SHEET_FULL.matches) return;
-  // Steht beim Start eine andere Frage offen (z. B. „Konto einrichten?“), kommt „Heute“ danach (höchstens 30 Sekunden).
+  // Steht beim Start eine andere Frage offen (z. B. „Konto einrichten?“), kommt „Heute“ danach (egal wie lange man dafür braucht).
   // Öffnet man inzwischen selbst etwas anderes, entfällt es.
   if (!modalLayer.hidden) {
     const m = modalLayer.querySelector('.modal');
-    if (tries < 60 && (!first || m === first)) setTimeout(() => todayPopup(tries + 1, m), 500);
+    if (!first || m === first) setTimeout(() => todayPopup(tries + 1, m), 500);
     return;
   }
   const t = todayIso();
   openModal(`
     <h2 class="m-title" id="tp-title">${T('Heute, {d}', { d: esc(fmtLong(t)) })}</h2>
     <div class="tp-body">${tpBody()}</div>
-    <label class="check-row tp-off"><input type="checkbox" id="tp-show" checked><span>${T('Beim Öffnen der App zeigen')}</span></label>
+    <label class="check-row tp-off"><input type="checkbox" id="tp-show" checked><span>${T('Beim Öffnen der App zeigen')}<small class="msub">${T('Wieder einschalten: Profilbild → Einstellungen')}</small></span></label>
     <div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button><button class="btn primary" data-action="tp-add">${ICON.plus}<span>${T('Neu für heute')}</span></button></div>`, { label: 'tp-title' });
   // Fokus auf die Überschrift: Screenreader lesen sie vor, am Handy ist kein Eintrag scheinbar ausgewählt
   const h = $('#tp-title', modalLayer); h.tabIndex = -1; h.focus({ preventScroll: true });
@@ -8099,6 +8099,8 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.pick) { e.stopPropagation(); closePicker(true); }
 }, true);
 
+// Manche Browser melden die Rückkehr nur als Fokus: der Unschärfe-Schutz darf dann nicht stehen bleiben
+['focus', 'pageshow'].forEach(t => window.addEventListener(t, () => { if (!document.hidden) document.body.classList.remove('privacy'); }));
 // Automatisch sperren nach 2 Minuten im Hintergrund
 window.addEventListener('pagehide', () => { flushDiary(); flushDetails(); });
 document.addEventListener('visibilitychange', () => {

@@ -90,7 +90,9 @@ async function sbRpc(pid, fn, args = {}) {
   for (let i = 0; i < 2; i++) {
     const tok = await sbToken(pid);
     const res = await sbFetch(`/rest/v1/rpc/${fn}`, { method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
-    if (res.status === 401 && i === 0) { patchAcct(pid, { exp: 0 }); continue; }
+    // 403 mit Code 28000: Die Sitzung wurde auf dem Server beendet (Gerät abgemeldet, PIN geändert). Der Tokenwechsel entscheidet, ob neu angemeldet werden muss.
+    const ended = res.status === 403 && /"28000"/.test(await res.clone().text().catch(() => ''));
+    if ((res.status === 401 || ended) && i === 0) { patchAcct(pid, { exp: 0 }); continue; }
     if (!res.ok) throw new CloudError(sbErrText(res.status), res.status);
     const t = await res.text();
     return t ? JSON.parse(t) : null;
@@ -628,6 +630,7 @@ const REG_ERR = {
   email: 'Das sieht nicht nach einer E-Mail-Adresse aus.',
   emailtaken: 'Mit dieser E-Mail gibt es schon ein Konto. Melde dich damit an oder nimm eine andere.',
   pin: 'Die PIN muss aus genau 6 Ziffern bestehen.',
+  rate: 'Du hast in kurzer Zeit sehr viele IDs ausprobiert. Versuch es in einer Stunde wieder.',
   codelocked: 'Zu viele falsche Familien-Codes. Neue Konten lassen sich erst in einer Stunde wieder anlegen.',
 };
 // Zu welchem Feld gehört eine Server-Antwort beim Anlegen? Ohne Eintrag steht sie unten im Fenster.
@@ -726,8 +729,11 @@ async function acctOffer(p) {
   const a = acct(p.id);
   if (a && (a.login || a.needLogin)) return;
   const k = `hk.acct.offer.${p.id}`;
-  if (Date.now() - store.get(k, 0) < 86400000) return;
+  // Wer „Später“ tippt, wird erst nach einem Tag, dann nach einer Woche und danach einmal im Monat wieder gefragt
+  const cnt = store.get(`${k}.n`, 0);
+  if (Date.now() - store.get(k, 0) < [0, 1, 7, 30][Math.min(cnt, 3)] * 86400000) return;
   store.set(k, Date.now());
+  store.set(`${k}.n`, cnt + 1);
   // Angemeldet wird nur noch mit der Anmelde-E-Mail: ältere Konten ohne sie bitten wir, eine festzulegen
   if (a) {
     const go = await confirmDialog({ title: 'Bitte leg eine Anmelde-E-Mail fest', text: 'Angemeldet wird nur noch mit E-Mail und PIN, nicht mehr mit der öffentlichen ID. Ohne Anmelde-E-Mail kommst du auf einem neuen Gerät nicht mehr in dein Konto.', ok: 'Jetzt festlegen', cancel: 'Später', danger: false });
@@ -1013,7 +1019,8 @@ async function acctPinDialog() {
     },
   });
   if (!fd || !res?.session) return;
-  patchAcct(pid, { ...sessionOf(res.session), pinAt: res.pin_at || null });
+  patchAcct(pid, { ...sessionOf(res.session), pinAt: res.pin_at || null, needLogin: false, pinStale: false });
+  if (typeof devSeen === 'function') devSeen(true).catch(() => {});
   p.pin = await makePin(fd.get('new'));
   await rawPut('profiles', p);
   await loadProfiles();
@@ -1471,6 +1478,10 @@ function shareBtnHTML(id) {
   return `<button type="button" class="btn ghost sm" data-action="share" data-id="${esc(id)}">${n ? T('Geteilt mit {n}', { n }) : T('Teilen')}</button>`;
 }
 
+// Mehrere öffentliche IDs in einem Feld, mit Komma, Strichpunkt oder neuer Zeile getrennt (ohne Doppelte)
+const ID_MAX = 10;
+const splitIds = v => [...new Map(String(v || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean).map(x => [hnorm(x), x])).values()];
+
 async function shareDialog(id, opt = {}) {
   const pid = S.profile.id;
   const sub = shareSubject(id);
@@ -1512,7 +1523,7 @@ async function shareDialog(id, opt = {}) {
           </div>
         </div>`).join('')}</div>` : ''}
       <button type="button" class="link-btn fp-manage" data-action="friends">${T('Freunde verwalten')}</button>
-      <label class="field"><span>${T(groups.length ? 'Jemand anderes? Öffentliche ID' : 'Öffentliche ID der Person')}</span><input name="handle" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${T('z. B. K7MQ-49TX')}"></label>
+      <label class="field"><span>${T(groups.length ? 'Jemand anderes? Öffentliche ID' : 'Öffentliche ID der Person')}</span><input name="handle" maxlength="${ID_MAX * 34}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${T('z. B. K7MQ-49TX')}"><small class="help">${T('Mehrere IDs mit Komma trennen.')}</small></label>
       <label class="check-row fp-add" hidden><input type="checkbox" name="addfriend" checked><span><b>${T('Auch zu meinen Freunden hinzufügen')}</b></span></label>
       <label class="check-row fp-edit"${groups.length ? ' hidden' : ''}><input type="checkbox" name="edit"><span><b>${T('Darf ändern')}</b><small>${T(textShare ? 'Darf Name und Text mit dir ändern. Löschen und weitere Personen einladen kannst nur du.' : sub.kind === 'series' ? 'Darf Name und Wiederholung mit dir ändern. Löschen und weitere Personen einladen kannst nur du.' : 'Darf Datum, Uhrzeit und Ort mit dir ändern. Löschen und weitere Personen einladen kannst nur du.')}</small></span></label>
       <p class="help">${T(textShare ? 'Geteilt werden Name, Text und Wiederholung. Fotos und Sprachmemos bleiben privat. Die Person muss die Einladung erst annehmen.' : 'Geteilt werden Name, Datum, Uhrzeit und Ort. Deine Notizen, Fotos und Sprachmemos bleiben privat. Die Person muss die Einladung erst annehmen.')}</p>
@@ -1530,23 +1541,21 @@ async function shareDialog(id, opt = {}) {
   const typedFriend = h => h && friendList().find(f => hnorm(f.handle) === hnorm(h));
   // Wen der Klick auf „Einladen“ wirklich erreicht (eine getippte ID eines Freundes zählt nur einmal)
   const targets = () => {
-    const h = form.handle.value.trim(), hf = typedFriend(h), ids = picked();
-    const names = ids.map(fid => fname(friendById(fid)));
-    if (h && !(hf && ids.includes(hf.id))) names.push(hf ? fname(hf) : h);
+    const ids = picked(), names = ids.map(fid => fname(friendById(fid)));
+    for (const h of splitIds(form.handle.value)) { const hf = typedFriend(h); if (!(hf && ids.includes(hf.id))) names.push(hf ? fname(hf) : h); }
     return names;
   };
-  let autoTicked = null, confirmed = false;
+  let autoTicked = new Set(), confirmed = false;
   const refresh = () => {
     confirmed = false;
     form.querySelectorAll('[data-cat]').forEach(c => {
       const ps = [...form.querySelectorAll(`[data-g="${c.dataset.cat}"]`)], on = ps.filter(p => p.checked).length;
       c.checked = on === ps.length; c.indeterminate = on > 0 && on < ps.length;
     });
-    const h = form.handle.value.trim();
-    const hf = typedFriend(h);
-    $('.fp-add', form).hidden = !h || !!hf;
+    const hs = splitIds(form.handle.value), strangers = hs.filter(h => !typedFriend(h));
+    $('.fp-add', form).hidden = !strangers.length;
     // „Darf ändern“ gilt nur für die eingetippte ID, Freunde bringen ihren eigenen Standard mit
-    if (groups.length) $('.fp-edit', form).hidden = !h || !!(hf && picked().includes(hf.id));
+    if (groups.length) $('.fp-edit', form).hidden = !hs.some(h => { const hf = typedFriend(h); return !(hf && picked().includes(hf.id)); });
     const names = targets(), n = names.length;
     inv.disabled = !n;
     inv.textContent = n > 1 ? T('{n} Personen einladen', { n }) : n === 1 ? T('{n} einladen', { n: names[0] }) : T('Einladen');
@@ -1559,9 +1568,9 @@ async function shareDialog(id, opt = {}) {
   form.querySelectorAll('.fp-tog').forEach(b => b.addEventListener('click', () => { const o = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', o); $(`#${b.getAttribute('aria-controls')}`, form).hidden = !o; }));
   // Tippt man die ID eines Freundes, bekommt er sein Häkchen (und verliert es wieder, wenn sich der Text ändert)
   form.handle.addEventListener('input', () => {
-    const hf = typedFriend(form.handle.value.trim());
-    if (autoTicked && autoTicked !== hf?.id) { setP(autoTicked, false); autoTicked = null; }
-    if (hf && form.querySelector(`[data-fid="${hf.id}"]`) && !picked().includes(hf.id)) { setP(hf.id, true); autoTicked = hf.id; }
+    const now = new Set(splitIds(form.handle.value).map(h => typedFriend(h)?.id).filter(Boolean));
+    for (const f of autoTicked) if (!now.has(f)) { setP(f, false); autoTicked.delete(f); }
+    for (const f of now) if (form.querySelector(`[data-fid="${f}"]`) && !picked().includes(f)) { setP(f, true); autoTicked.add(f); }
     refresh();
   });
   refresh();
@@ -1585,14 +1594,13 @@ async function shareDialog(id, opt = {}) {
   }));
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
-    let h = form.handle.value.trim();
-    const ids = picked(), hf0 = typedFriend(h);
-    // Ist die getippte ID schon angehakt, laden wir sie wie einen Freund ein
-    if (hf0 && ids.includes(hf0.id)) h = '';
-    // Getippte ID und Häkchen meinen dieselbe Person: nur einmal einladen
-    if (!h && !ids.length) return err(groups.length ? 'Setz ein Häkchen oder gib eine öffentliche ID ein.' : 'Gib die öffentliche ID der Person ein.');
-    if (h && hnorm(h) === hnorm(acct(pid).handle)) return err('Das ist deine eigene öffentliche ID.');
-    const hm = h && members.find(m => hnorm(m.handle) === hnorm(h) && (m.status === 'pending' || m.status === 'accepted'));
+    const ids = picked();
+    // Ist eine getippte ID schon angehakt, laden wir die Person wie einen Freund ein, also nur einmal
+    const hs = splitIds(form.handle.value).filter(h => { const hf = typedFriend(h); return !(hf && ids.includes(hf.id)); });
+    if (hs.length > ID_MAX) return err(T('Höchstens {n} IDs auf einmal.', { n: ID_MAX }));
+    if (!hs.length && !ids.length) return err(groups.length ? 'Setz ein Häkchen oder gib eine öffentliche ID ein.' : 'Gib die öffentliche ID der Person ein.');
+    if (hs.some(h => hnorm(h) === hnorm(acct(pid).handle))) return err('Das ist deine eigene öffentliche ID.');
+    const hm = members.find(m => hs.some(h => hnorm(m.handle) === hnorm(h)) && (m.status === 'pending' || m.status === 'accepted'));
     if (hm) return err(T('{n} ist schon eingeladen.', { n: mname(hm) }));
     if (!navigator.onLine) return err('Zum Einladen brauchst du Internet.');
     // Viele auf einmal: einmal nachfragen, damit kein falsches Kategorie-Häkchen alle einlädt
@@ -1607,11 +1615,16 @@ async function shareDialog(id, opt = {}) {
     err('Wird eingeladen …');
     inv.disabled = true;
     try {
-      const shareId = await ensureShare(pid, sub);
       const done = [], failed = [], blk = [];
       let rate = false;
-      // Erst die eingetippte ID: Ist sie falsch, wird noch niemand eingeladen
-      if (h) {
+      // Mehrere IDs: erst alle nachsehen. Ist eine falsch, wird noch niemand eingeladen.
+      if (hs.length > 1) for (const h of hs) {
+        const r = await sbRpc(pid, 'find_person', { p_handle: h });
+        if (r?.error) { inv.disabled = false; return err(r.error === 'rate' ? 'Du hast in kurzer Zeit sehr viele IDs gesucht. Versuch es in einer Stunde wieder.' : r.error === 'self' ? 'Das ist deine eigene öffentliche ID.' : T('Niemand hat die öffentliche ID „{h}“.', { h })); }
+      }
+      const shareId = await ensureShare(pid, sub);
+      const addFriends = form.addfriend.checked && !$('.fp-add', form).hidden;
+      for (const h of hs) {
         const r = await sbRpc(pid, 'invite', { p_share: shareId, p_handle: h, p_can_edit: form.edit.checked });
         if (r?.error === 'not_found') { inv.disabled = false; return err(T('Niemand hat die öffentliche ID „{h}“.', { h })); }
         if (r?.error === 'self') { inv.disabled = false; return err('Das ist deine eigene öffentliche ID.'); }
@@ -1620,7 +1633,7 @@ async function shareDialog(id, opt = {}) {
         if (r?.error) { inv.disabled = false; return err('Die Einladung hat nicht geklappt.'); }
         done.push(mname({ uid: r.uid, name: r.name, handle: r.handle }));
         if (ids.includes(r.uid)) ids.splice(ids.indexOf(r.uid), 1);
-        if (form.addfriend.checked && !$('.fp-add', form).hidden && r.uid && !friendById(r.uid) && friendList().length < FRIENDS_MAX) await saveFriend({ id: r.uid, handle: r.handle, name: r.name, cats: [], edit: form.edit.checked });
+        if (addFriends && r.uid && !friendById(r.uid) && friendList().length < FRIENDS_MAX) await saveFriend({ id: r.uid, handle: r.handle, name: r.name, cats: [], edit: form.edit.checked });
       }
       for (const fid of ids) {
         const f = friendById(fid);
@@ -1850,7 +1863,7 @@ async function blockOwner(sid, owner, back) {
   const pid = S.profile.id;
   closeModal();
   if (!navigator.onLine) { toast('Zum Sperren brauchst du Internet.'); return; }
-  const ok = await confirmDialog({ title: T('{n} sperren?', { n: owner }), text: T('Du verlässt alle Termine von {n}. {n} kann dich dann nicht mehr finden und nicht mehr einladen und sieht nur, dass du ausgetreten bist. Entsperren kannst du im Profilmenü unter „Gesperrte Personen“.', { n: owner }), ok: 'Sperren' });
+  const ok = await confirmDialog({ title: T('{n} sperren?', { n: owner }), text: T('Du verlässt alle Termine von {n}. {n} kann dich dann nicht mehr finden und nicht mehr einladen und sieht nur, dass du ausgetreten bist. Offene Gruppen-Einladungen zwischen euch verschwinden; Gruppen, in denen ihr beide schon seid, bleiben. Entsperren kannst du im Profilmenü unter „Gesperrte Personen“.', { n: owner }), ok: 'Sperren' });
   if (!ok) { back?.(); return; }
   toast(T('{n} wird gesperrt', { n: owner }), () => {}, async () => {
     try { const r = await sbRpc(pid, 'block_share_owner', { p_share: sid }); if (r?.error) throw new Error(r.error); }

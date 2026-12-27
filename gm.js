@@ -774,7 +774,9 @@ const gmText = t => esc(t || '');
 
 function gmPostHTML(g, p) {
   const mine = p.author === gmMe();
-  const photos = (p.media || []).filter(m => m.type === 'photo'), memos = (p.media || []).filter(m => m.type === 'audio');
+  // Was gerade entfernt wird (Rückgängig läuft noch), erscheint nicht mehr
+  const media = (p.media || []).filter(m => !GM.st.dels[`m:${p.id}/${m.id}`]);
+  const photos = media.filter(m => m.type === 'photo'), memos = media.filter(m => m.type === 'audio');
   const who = gmName(g, p.author, p.author_name);
   const col = mine ? S.profile.color : gmMember(g, p.author)?.color || p.author_color;
   const reacts = GM_EMOJI.map(e => [e, (p.reactions || {})[e] || []]).filter(([, l]) => l.length);
@@ -895,29 +897,41 @@ function gmFriendPicks(g) {
 const gmSlots = g => 10 - (g?.members || []).filter(m => ['pending', 'accepted'].includes(m.status)).length;
 
 // Einladen auch ohne Freundesliste: mit der öffentlichen ID der Person
-const gmIdField = () => `<div class="field"><label for="gm-hid">${T('Oder mit öffentlicher ID einladen')}</label><input id="gm-hid" name="handle" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${T('z. B. K7MQ-49TX')}" aria-describedby="gm-hid-h"><small class="help" id="gm-hid-h">${T('Die ID steht bei der Person im Profilmenü unter „Öffentliche ID (zum Teilen)“.')}</small></div>`;
-// Prüft die ID; gibt eine Fehlermeldung zurück oder legt die gefundene Person in box.uid ab
+const gmIdField = () => `<div class="field"><label for="gm-hid">${T('Oder mit öffentlicher ID einladen')}</label><input id="gm-hid" name="handle" maxlength="${ID_MAX * 34}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${T('z. B. K7MQ-49TX')}" aria-describedby="gm-hid-h"><small class="help" id="gm-hid-h">${T('Die ID steht bei der Person im Profilmenü unter „Öffentliche ID (zum Teilen)“.')} ${T('Mehrere IDs mit Komma trennen.')}</small></div>
+  <label class="check-row gm-addfr"><input type="checkbox" name="addfriend" checked><span><b>${T('Auch zu meinen Freunden hinzufügen')}</b><small>${T('Gilt für Personen, die du per ID einlädst.')}</small></span></label>`;
+// Prüft die IDs; gibt eine Fehlermeldung zurück oder legt die gefundenen Personen in box.found ab
 async function gmCheckId(pid, fd, box, g) {
-  box.uid = '';
-  const h = String(fd.get('handle') || '').trim();
-  if (!h) return '';
+  box.found = [];
+  const hs = splitIds(fd.get('handle'));
+  if (!hs.length) return '';
   const bad = msg => ({ field: 'handle', msg });
+  if (hs.length > ID_MAX) return bad(T('Höchstens {n} IDs auf einmal.', { n: ID_MAX }));
   if (!navigator.onLine) return bad('Zum Prüfen der ID brauchst du Internet.');
-  let r;
-  try { r = await sbRpc(pid, 'find_person', { p_handle: h }); } catch (e) { return bad(e.message); }
-  if (r?.error === 'self') return bad('Das ist deine eigene öffentliche ID.');
-  if (r?.error === 'rate') return bad('Du hast in kurzer Zeit sehr viele IDs gesucht. Versuch es in einer Stunde wieder.');
-  if (r?.error || !r?.uid) return bad(T('Niemand hat die öffentliche ID „{h}“. Die Person findet ihre ID in ihrem Profilmenü.', { h }));
-  if ((g?.members || []).some(m => m.uid === r.uid && ['pending', 'accepted'].includes(m.status))) return bad(T('{n} ist schon in der Gruppe oder eingeladen.', { n: r.name || r.handle }));
-  // Selbst gesperrt: gleich sagen, statt die Einladung später scheitern zu lassen
-  const blocks = await sbRpc(pid, 'my_blocks', {}).catch(() => []);
-  if ((blocks || []).some(b => b.uid === r.uid)) return bad(T('Du hast {n} gesperrt. Entsperren kannst du im Profilmenü unter „Gesperrte Personen“.', { n: r.name || r.handle }));
-  box.uid = r.uid;
+  // Beim zweiten Tipp (Bestätigen) dieselben IDs nicht noch einmal suchen
+  const key = hs.join('|');
+  if (box.key === key) { box.found = box.last; return ''; }
+  const found = [], blocks = await sbRpc(pid, 'my_blocks', {}).catch(() => []);
+  for (const h of hs) {
+    let r;
+    try { r = await sbRpc(pid, 'find_person', { p_handle: h }); } catch (e) { return bad(e.message); }
+    if (r?.error === 'self') return bad('Das ist deine eigene öffentliche ID.');
+    if (r?.error === 'rate') return bad('Du hast in kurzer Zeit sehr viele IDs gesucht. Versuch es in einer Stunde wieder.');
+    if (r?.error || !r?.uid) return bad(T('Niemand hat die öffentliche ID „{h}“. Die Person findet ihre ID in ihrem Profilmenü.', { h }));
+    if ((g?.members || []).some(m => m.uid === r.uid && ['pending', 'accepted'].includes(m.status))) return bad(T('{n} ist schon in der Gruppe oder eingeladen.', { n: r.name || r.handle }));
+    // Selbst gesperrt: gleich sagen, statt die Einladung später scheitern zu lassen
+    if ((blocks || []).some(b => b.uid === r.uid)) return bad(T('Du hast {n} gesperrt. Entsperren kannst du im Profilmenü unter „Gesperrte Personen“.', { n: r.name || r.handle }));
+    if (!found.some(x => x.uid === r.uid)) found.push(r);
+  }
   // Erst zeigen, wer gefunden wurde: ein Tippfehler in der ID soll niemand Fremden einladen
-  if (box.ok !== r.uid) { box.ok = r.uid; return { field: 'handle', note: true, msg: T('Gefunden: {n} ({h}). Stimmt das? Dann tippe noch einmal auf „{b}“.', { n: r.name || r.handle, h: r.handle, b: T(box.btn) }) }; }
-  return '';
+  box.key = key; box.last = found;
+  return { field: 'handle', note: true, msg: T('Gefunden: {n}. Stimmt das? Dann tippe noch einmal auf „{b}“.', { n: found.map(r => `${r.name || r.handle} (${r.handle})`).join(', '), b: T(box.btn) }) };
 }
-const gmWho = (fd, box) => [...new Set([...fd.getAll('who'), ...(box.uid ? [box.uid] : [])])];
+const gmWho = (fd, box) => [...new Set([...fd.getAll('who'), ...(box.found || []).map(r => r.uid)])];
+// Per ID Eingeladene auf Wunsch gleich in die Freundesliste
+async function gmAddFriends(fd, box) {
+  if (!fd.get('addfriend') || typeof saveFriend !== 'function') return;
+  for (const r of box.found || []) if (!friendById(r.uid) && friendList().length < FRIENDS_MAX) await saveFriend({ id: r.uid, handle: r.handle, name: r.name, color: r.color, cats: [], edit: false }).catch(e => console.warn(e));
+}
 
 async function gmNewGroup() {
   const pid = S.profile.id;
@@ -951,6 +965,7 @@ async function gmNewGroup() {
     let encFail = false;
     if (fd.get('e2e')) { await gmSync(pid); encFail = !(await gkTurnOn(pid, id).catch(e => { console.warn(e); return false; })); }
     const fails = await gmInviteAll(pid, id, gmWho(fd, box));
+    await gmAddFriends(fd, box);
     GM.gid = id;
     GM.tab = 'diary';
     await gmSync(pid);
@@ -1023,6 +1038,8 @@ function gmMenu() {
     ${own && gkCan() && !(g.e2e > 0) ? `<button type="button" class="btn soft wide" data-gm-act="e2e">${ICON.lock}${T('Ende-zu-Ende-Verschlüsselung einschalten')}</button>` : ''}
     <div class="gm-mute">${gmMuteHTML(g)}</div>
     <p class="help gm-space">${T('Speicher der Gruppe: {u} von {m} MB belegt', { u: gmMB(g.used || 0), m: 200 })}</p>
+    <div class="gm-store" hidden></div>
+    <button type="button" class="btn soft wide" data-gm-act="files">${T('Fotos und Sprachmemos aufräumen')}</button>
     <div class="gm-macts">
       ${own ? `<button type="button" class="btn soft" data-gm-act="edit">${T('Name, Emoji und Farbe ändern')}</button>` : ''}
       <button type="button" class="btn soft" data-gm-act="export">${ICON.download || ''}${T('Gruppe als ZIP sichern')}</button>
@@ -1033,6 +1050,7 @@ function gmMenu() {
     </div>
     <div class="m-actions"><button type="button" class="btn primary" data-action="close-modal">${T('Fertig')}</button></div>`;
   openModal(render(), { label: 'gm-m-title' });
+  gmStoreLoad(g);
   const muteBox = $('.gm-mute', modalLayer);
   muteBox?.addEventListener('click', ev => {
     const b = ev.target.closest('[data-gm-mute]');
@@ -1047,7 +1065,53 @@ function gmMenu() {
   });
   modalLayer.querySelectorAll('[data-gm-remove]').forEach(b => b.addEventListener('click', () => gmRemove(g.id, b.dataset.gmRemove)));
   modalLayer.querySelectorAll('[data-gm-hist]').forEach(b => b.addEventListener('change', () => gmSetHistory(g.id, b.dataset.gmHist, b.checked, b)));
-  modalLayer.querySelectorAll('[data-gm-act]').forEach(b => b.addEventListener('click', () => ({ invite: gmInvite, edit: gmEdit, leave: gmLeave, delete: gmDeleteGroup, export: gmExport, e2e: gmE2eOn })[b.dataset.gmAct](g.id)));
+  modalLayer.querySelectorAll('[data-gm-act]').forEach(b => b.addEventListener('click', () => ({ invite: gmInvite, edit: gmEdit, leave: gmLeave, delete: gmDeleteGroup, export: gmExport, e2e: gmE2eOn, files: gmFiles })[b.dataset.gmAct](g.id)));
+}
+
+// Wer belegt wie viel vom Speicher der Gruppe? Kommt vom Server; kann er das noch nicht, bleibt die Zeile weg.
+async function gmStoreLoad(g) {
+  const box = $('.gm-store', modalLayer);
+  if (!box || !gmOnline()) return;
+  const r = await sbRpc(S.profile.id, 'g_storage', { p_group: g.id }).catch(() => null);
+  if (!r?.people?.length || !box.isConnected) return;
+  const sum = r.people.reduce((n, p) => n + p.bytes, 0) || 1;
+  box.innerHTML = `<ul class="gm-sl" aria-label="${T('Speicher pro Person')}">${r.people.map(p => `<li><span class="gm-sl-n">${esc(p.uid === gmMe() ? T('Du') : p.uid ? gmName(g, p.uid) : T('Gelöschtes Konto'))}</span><span class="gm-sl-b" aria-hidden="true"><i style="width:${Math.max(2, Math.round(p.bytes / sum * 100))}%"></i></span><small>${gmMB(p.bytes)} MB</small></li>`).join('')}</ul>`;
+  box.hidden = false;
+}
+
+// Alle Fotos und Sprachmemos einer Gruppe, die größten zuerst. Eigene darf jede Person entfernen, der Ersteller auch die der anderen.
+function gmFiles(gid) {
+  const g = gmGroup(gid), me = gmMe(), own = gmOwner(g);
+  const list = Object.values(GM.st.posts).filter(p => p.group === gid && !p.hidden && !p.pending)
+    .flatMap(p => (p.media || []).filter(m => !GM.st.dels[`m:${p.id}/${m.id}`]).map(m => ({ p, m })))
+    .sort((a, b) => (b.m.bytes || 0) - (a.m.bytes || 0));
+  const shown = list.slice(0, 60);
+  openModal(`
+    <h2 class="m-title" id="gm-f-title">${T('Fotos und Sprachmemos aufräumen')}</h2>
+    <p class="help">${T(own ? 'Die größten stehen oben. Als Ersteller der Gruppe kannst du auch Dateien der anderen entfernen. Der Text des Beitrags bleibt.' : 'Die größten stehen oben. Du kannst deine eigenen Dateien entfernen. Der Text des Beitrags bleibt.')}</p>
+    ${shown.length ? `<ul class="gm-fl">${shown.map(({ p, m }) => {
+    const who = p.author === me ? T('Du') : gmName(g, p.author, p.author_name), what = T(m.type === 'photo' ? 'Foto' : 'Sprachmemo'), can = own || p.author === me;
+    return `<li><span class="gm-fth photo">${m.type === 'photo' ? `<img data-gpath="${esc(gid)}/${esc(m.id)}" alt="">` : ICON.mic}</span><span class="gm-ftx"><b>${esc(what)}</b><small>${gmMB(m.bytes || 0)} MB · ${esc(who)} · ${esc(fmtShort(p.day))}</small></span>${can ? `<button type="button" class="btn soft sm" data-gf="${esc(p.id)}/${esc(m.id)}" aria-label="${esc(T('{w} von {n} vom {d} entfernen', { w: what, n: who, d: fmtShort(p.day) }))}">${T('Entfernen')}</button>` : ''}</li>`; }).join('')}</ul>
+    ${list.length > shown.length ? `<p class="help">${T('Es werden die {n} größten von {m} gezeigt.', { n: shown.length, m: list.length })}</p>` : ''}` : `<p class="help">${T('In dieser Gruppe gibt es noch keine Fotos oder Sprachmemos.')}</p>`}
+    <div class="m-actions"><button type="button" class="btn primary" data-gf-back>${T('Fertig')}</button></div>`, { label: 'gm-f-title' });
+  gmHydrate(modalLayer);
+  $('[data-gf-back]', modalLayer).addEventListener('click', () => { closeModal(); gmMenu(); });
+  modalLayer.querySelectorAll('[data-gf]').forEach(b => b.addEventListener('click', () => gmFileRemove(gid, ...b.dataset.gf.split('/'))));
+}
+
+async function gmFileRemove(gid, pid0, mid) {
+  const pid = S.profile.id, g = gmGroup(gid), p = GM.st.posts[pid0], m = p?.media?.find(x => x.id === mid);
+  if (!m) return;
+  if (!gmOnline()) { toast('Zum Löschen brauchst du Internet.'); return; }
+  const mine = p.author === gmMe(), n = gmName(g, p.author, p.author_name);
+  const ok = await confirmDialog({ title: T(m.type === 'photo' ? 'Foto entfernen?' : 'Sprachmemo entfernen?'), text: mine ? T('Es verschwindet für alle in der Gruppe. Der Text deines Beitrags bleibt.') : T('Es gehört zu einem Beitrag von {n} und verschwindet für alle in der Gruppe. Der Text bleibt.', { n }), ok: 'Entfernen' });
+  if (!ok) { gmFiles(gid); return; }
+  const key = `m:${pid0}/${mid}`;
+  GM.st.dels[key] = { at: Date.now() };
+  await gmSave();
+  gmRefresh();
+  gmFiles(gid);
+  toast(m.type === 'photo' ? 'Foto entfernt' : 'Sprachmemo entfernt', async () => { await gmUndoDel(key); if ($('#gm-f-title', modalLayer)) gmFiles(gid); }, () => gmDoDel(pid, key));
 }
 
 // Stumm schalten für 8 Stunden, 1 Woche oder immer; ist es an, steht dort bis wann
@@ -1083,6 +1147,7 @@ async function gmInvite(gid) {
   if (!fd) return;
   const ids = gmWho(fd, box);
   const fails = await gmInviteAll(pid, gid, ids, !fd.get('hist'));
+  await gmAddFriends(fd, box);
   await gmSync(pid);
   toast(fails ? T('{n} Person(en) ließen sich nicht einladen.', { n: fails }) : T(ids.length === 1 ? '1 Person eingeladen' : '{n} Personen eingeladen', { n: ids.length }));
 }
@@ -1267,6 +1332,7 @@ function zipStore(files) {
 async function gmUndoDel(key) {
   delete GM.st.dels[key];
   const [kind, id] = [key.slice(0, 1), key.slice(2)];
+  if (kind === 'm') { await gmSave(); gmRefresh(); return; }
   const x = kind === 'g' ? gmGroup(id) : GM.st.posts[id];
   if (x) { x.hidden = false; x.byMe = false; }
   await gmSave();
@@ -1283,6 +1349,18 @@ async function gmDoDel(pid, key) {
     if (r?.error) { await gmUndoDel(key); toast(T('„{g}“ ließ sich nicht löschen. Versuch es noch einmal.', { g: gmGroup(id)?.name || '' })); return; }
     await gmFilesGone(pid, id, r.paths);
     gmDrop(id);
+  } else if (kind === 'm') {
+    const [post, mid] = id.split('/'), p = st.posts[post];
+    const r = await sbRpc(pid, 'g_media_remove', { p_post: post, p_media: mid }).catch(e => (gmNetErr(e) ? { net: true } : { error: e.status === 404 ? 'old' : e.message }));
+    if (r?.net) return; // später erneut
+    delete st.dels[key];
+    if (r?.error && r.error !== 'gone') { await gmUndoDel(key); toast(T(r.error === 'old' ? 'Das geht erst, wenn der Server aktualisiert ist.' : 'Das hat nicht geklappt. Versuch es noch einmal.')); return; }
+    if (p) {
+      p.media = (p.media || []).filter(m => m.id !== mid);
+      await gmFilesGone(pid, p.group, r?.paths || []);
+      if (!p.media.length && !p.text && !p.enc) gmDropPost(p);
+    }
+    gmSync(pid).catch(() => {});
   } else {
     const p = st.posts[id];
     st.queue = st.queue.filter(o => !(o.type === 'post' && o.id === id));
