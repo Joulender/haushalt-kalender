@@ -1,4 +1,4 @@
-// hk-v75: Handy, Monat: Nach dem Tippen auf einen Tag ist seine Liste im Bild, der Tag selbst bleibt sichtbar
+// hk-v77: Handy, Monat: Nach dem Tippen auf einen Tag ist seine Liste im Bild, der Tag selbst bleibt sichtbar
 const { test, expect } = require('@playwright/test');
 const { openApp, createProfile } = require('./helpers');
 

@@ -1,4 +1,4 @@
-// hk-v75: „Heute“-Fenster auf allen Geräten gleich, schmale Handys, beschriftetes Zahnrad
+// hk-v77: „Heute“-Fenster auf allen Geräten gleich, schmale Handys, beschriftetes Zahnrad
 const { test, expect } = require('@playwright/test');
 const { openApp, createProfile } = require('./helpers');
 

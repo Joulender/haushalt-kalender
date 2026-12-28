@@ -4391,7 +4391,7 @@ async function importBackup(file) {
       const now = Date.now(), t = mergeTravel(p.travel, null);
       for (const m of ['c', 'k']) for (const iso of Object.keys(t[m])) {
         const old = travelBefore?.[m]?.[iso];
-        if (!old || old.v !== t[m][iso].v || old.at !== t[m][iso].at) t[m][iso] = { v: !!old?.v, at: now };
+        if (!old || old.v !== t[m][iso].v || old.at !== t[m][iso].at) t[m][iso] = { v: !!old?.v, at: now, ...(old?.x ? { x: true } : {}) };
       }
       p.travel = t;
       await DB.put('profiles', p);
@@ -5333,41 +5333,72 @@ function countryOf(l) {
   return iso;
 }
 
-// Automatisch erkannt: Tagebuchtage mit Standort (bis heute) und erledigte Notiz-Einträge mit Standort.
-// Eine Hauptstadt zählt, wenn ein Ort im selben Land höchstens 10 km von ihr entfernt liegt.
-function travelAuto() {
+// Ab wann ein Eintrag mit Standort zählt: Mehrtägiges ab dem Beginn, Termine nach ihrem Ende (ohne Endzeit nach einer Stunde,
+// ganztägig ab dem nächsten Tag), Notizen ab ihrem Tag, Aufgaben nach dem Abhaken. Gibt den letzten Tag dort zurück oder null.
+function visitDay(e, now = new Date()) {
+  const n = noteById(e.noteId);
+  // Was einer anderen Person zugeordnet ist, war nicht die eigene Reise
+  if (!n || (n.who && typeof isMe === 'function' && !isMe(n.who))) return null;
+  const today = iso(now), min = now.getHours() * 60 + now.getMinutes();
+  const last = endOf(e) < today ? endOf(e) : today;
+  if (isRange(e)) {
+    const rt = rtimeOf(e);
+    return e.date < today || (e.date === today && (!rt || min >= minOf(rt.from))) ? last : null;
+  }
+  const type = typeOf(n);
+  if (type === 'task') return e.status === 'done' ? last : null;
+  if (type === 'note') return e.status === 'done' || e.date <= today ? last : null;
+  if (e.date < today) return last;
+  const t = timeOf(e);
+  return e.date === today && t && min >= Math.min(1439, t.to ? minOf(t.to) : minOf(t.from) + 60) ? last : null;
+}
+
+// Eine Hauptstadt zählt, wenn ein Ort im selben Land höchstens 10 km von ihr entfernt liegt
+// oder die Ortssuche sie als Stadt nennt („Flughafen, Berlin, Deutschland“; die 60 km schließen gleichnamige Orte aus).
+function inCapital(l, co) {
+  const km = distKm(l, co.cap);
+  if (km <= CAP_KM) return true;
+  const parts = String(l.name || '').split(',').map(x => fold(x.trim()));
+  return km <= 60 && parts.length > 1 && [co.cap.de, EN_CAPITAL[co.cap.de]].some(c => c && fold(c) === parts[parts.length - 2]);
+}
+
+// Automatisch erkannt: Tagebuchtage mit Standort (bis heute) und Einträge mit Standort, siehe visitDay.
+// Wird jedes Mal aus den Einträgen berechnet: Ort oder Datum geändert, Eintrag gelöscht, alles stimmt sofort wieder.
+function travelAuto(man = travelMan()) {
   const c = new Map(), k = new Map();
-  const add = (m, iso, src, date) => {
-    const v = m.get(iso) || { diary: 0, notes: 0, lastDiary: '', lastNotes: '' };
+  // Von Hand ausgeschaltet (x): Was es da schon gab, zählt nicht mehr. Neue Orte und spätere Reisen zählen wieder.
+  const hidden = (m, iso2, start, at) => { const o = man[m]?.[iso2]; return !!o?.x && !o.v && at <= o.at && start <= iso(new Date(o.at)); };
+  const add = (m, iso2, src, date, title) => {
+    const v = m.get(iso2) || { diary: 0, notes: 0, lastDiary: '', lastNotes: '', title: '' };
     v[src]++;
-    const lk = src === 'diary' ? 'lastDiary' : 'lastNotes';
-    if (date > v[lk]) v[lk] = date;
-    m.set(iso, v);
+    if (src === 'diary') { if (date > v.lastDiary) v.lastDiary = date; } else if (date > v.lastNotes) { v.lastNotes = date; v.title = title; }
+    m.set(iso2, v);
   };
-  const visit = (l, src, date) => {
-    const iso = countryOf(l);
-    if (!iso) return;
-    add(c, iso, src, date);
-    if (distKm(l, WORLD.byIso.get(iso).cap) <= CAP_KM) add(k, iso, src, date);
+  const visit = (l, src, start, date, at, title) => {
+    const iso2 = countryOf(l);
+    if (!iso2) return;
+    if (!hidden('c', iso2, start, at)) add(c, iso2, src, date, title);
+    if (inCapital(l, WORLD.byIso.get(iso2)) && !hidden('k', iso2, start, at)) add(k, iso2, src, date, title);
   };
-  const today = todayIso();
-  for (const d of visDiary().values()) { const l = validLoc(d.loc); if (l && d.date <= today) visit(l, 'diary', d.date); }
-  for (const e of S.entries) { const l = validLoc(e.loc); if (l && noteById(e.noteId) && eStatus(e) === 'done') visit(l, 'notes', endOf(e)); }
+  const today = todayIso(), now = new Date();
+  for (const d of visDiary().values()) { const l = validLoc(d.loc); if (l && d.date <= today) visit(l, 'diary', d.date, d.date, d.locAt || 0); }
+  for (const e of S.entries) { const l = validLoc(e.loc), day = l && visitDay(e, now); if (day) visit(l, 'notes', e.date, day, e.locAt || 0, noteById(e.noteId).title); }
   return { c, k };
 }
 
 // Von Hand eingetragen, pro Profil: { c: { DE: { v: true, at } }, k: { … } }. at entscheidet beim Zusammenführen zweier Geräte.
+// x: ausgeschaltet, obwohl es automatisch erkannt war.
 const travelMan = () => S.profile?.travel || { c: {}, k: {} };
 
 function travelState() {
-  const auto = travelAuto(), man = travelMan();
+  const man = travelMan(), auto = travelAuto(man);
   const list = WORLD.countries.map(co => {
     const capAuto = auto.k.get(co.iso) || null;
     const cAuto = auto.c.get(co.iso) || null;
     const cap = !!capAuto || !!man.k?.[co.iso]?.v;
     // Wer in der Hauptstadt war, war auch im Land
     const been = !!cAuto || !!man.c?.[co.iso]?.v || cap;
-    return { co, been, cap, cAuto, capAuto };
+    return { co, been, cap, cAuto, capAuto, cOff: !been && !!man.c?.[co.iso]?.x, capOff: !cap && !!man.k?.[co.iso]?.x };
   });
   return { list, byIso: new Map(list.map(r => [r.co.iso, r])) };
 }
@@ -5376,12 +5407,12 @@ async function setTravel(changes) {
   // Frisch gelesen und zusammengeführt: Was gerade vom anderen Gerät kam, bleibt erhalten
   const t = mergeTravel((await DB.get('profiles', S.profile.id))?.travel, travelMan());
   const now = Date.now();
-  for (const [m, iso, v] of changes) t[m][iso] = { v: !!v, at: now };
+  for (const [m, iso, v, x] of changes) t[m][iso] = { v: !!v, at: now, ...(!v && x ? { x: true } : {}) };
   S.profile.travel = t;
   await DB.put('profiles', S.profile);
 }
 
-const autoNote = a => (a.diary ? T('aus deinem Tagebuch, zuletzt {d}', { d: fmtShort(a.lastDiary) }) : T('aus deinen Notizen, zuletzt {d}', { d: fmtShort(a.lastNotes) }));
+const autoNote = a => (a.diary ? T('aus deinem Tagebuch, zuletzt {d}', { d: fmtShort(a.lastDiary) }) : T('aus „{n}“, zuletzt {d}', { n: a.title, d: fmtShort(a.lastNotes) }));
 const pct = (n, of) => Math.round((n / of) * 100);
 
 function travelDash(st) {
@@ -5434,7 +5465,7 @@ function travelRows(st) {
     return `<li><button class="t-row" data-action="travel-country" data-iso="${r.co.iso}">
       <i class="t-sw${r.been ? ' on' : ''}" aria-hidden="true"></i>
       <span class="t-rn"><b>${esc(r.co.name)}</b><small>${esc(r.co.cap.name)}${r.cap ? T(', Hauptstadt besucht') : ''}</small></span>
-      ${auto ? `<span class="t-auto">${auto.diary ? T('aus deinem Tagebuch') : T('aus deinen Notizen')}</span>` : ''}
+      ${auto ? `<span class="t-auto">${auto.diary ? T('aus deinem Tagebuch') : T('aus deinen Einträgen')}</span>` : ''}
       <span class="sr">${r.been ? T('besucht') : T('noch nicht besucht')}</span>
     </button></li>`;
   };
@@ -5500,7 +5531,7 @@ async function renderTravel(el) {
       <div class="t-legend" id="t-legend" aria-hidden="true"></div>
       <section class="t-list" aria-labelledby="t-list-h">
         <h2 id="t-list-h">${T('Länder eintragen')}</h2>
-        <p class="help">${T('Tippe ein Land an, um es einzutragen. Länder aus deinem Tagebuch und aus erledigten Notizen mit Standort zählen automatisch.')}</p>
+        <p class="help">${T('Tippe ein Land an, um es einzutragen. Orte aus Tagebuch, Terminen und Notizen zählen automatisch: Reisen ab dem ersten Tag, Termine nach dem Ende, Aufgaben nach dem Abhaken.')}</p>
         <label class="sr" for="t-q">${T('Land oder Hauptstadt suchen')}</label>
         <input id="t-q" type="search" autocomplete="off" enterkeyhint="search" placeholder="${T('Land oder Hauptstadt suchen')}" value="${esc(TRAVEL.q)}">
         <div class="t-abc" id="t-abc" role="group" aria-label="${T('Länder nach Anfangsbuchstabe')}"></div>
@@ -5531,11 +5562,21 @@ async function renderTravel(el) {
   refreshTravel();
 }
 
+// Endet ein Termin oder beginnt eine Reise, während „Wo war ich“ offen ist, erscheint das Land von selbst
+const travelSig = st => st.list.filter(r => r.been).map(r => r.co.iso + (r.cap ? '*' : '')).join();
+function travelTick() {
+  if (document.hidden || S.screen !== 'app' || S.view !== 'map' || !WORLD || !$('#t-dash')) return;
+  if (travelSig(travelState()) !== TRAVEL.sig) refreshTravel();
+}
+setInterval(travelTick, 60000);
+document.addEventListener('visibilitychange', travelTick);
+
 // Zahlen, Liste und Kartenfarben neu, ohne die Seite neu aufzubauen: Karte und Scrollstand bleiben, wo sie sind
 function refreshTravel() {
   const el = $('#view'), dash = $('#t-dash', el || document);
   if (!WORLD || !dash || !el.classList.contains('travel')) return;
   const st = travelState();
+  TRAVEL.sig = travelSig(st);
   dash.innerHTML = travelDash(st);
   const abc = $('#t-abc', el);
   if (abc && (!abc.firstChild || abc.dataset.lang !== lang())) { abc.innerHTML = travelLetters(); abc.dataset.lang = lang(); }
@@ -5722,26 +5763,27 @@ function openTravelCountry(iso) {
   if (!co) return;
   const body = () => {
     const r = travelState().byIso.get(iso);
-    const cLock = r.cAuto || r.capAuto, kLock = r.capAuto;
-    const cNote = cLock ? T('Automatisch {a}', { a: autoNote(cLock) }) : r.cap ? T('Zählt, weil du in der Hauptstadt warst') : '';
-    const kNote = kLock ? T('Automatisch {a}', { a: autoNote(kLock) }) : T('Zählt automatisch, sobald ein Standort höchstens {km} km von {c} entfernt liegt', { km: CAP_KM, c: co.cap.name });
+    const cSrc = r.cAuto || r.capAuto, kSrc = r.capAuto, off = T('Von dir ausgeschaltet. Ein neuer Ort dort zählt wieder.');
+    const cNote = cSrc ? T('Automatisch {a}', { a: autoNote(cSrc) }) : r.cOff ? off : r.cap ? T('Zählt, weil du in der Hauptstadt warst') : '';
+    const kNote = kSrc ? T('Automatisch {a}', { a: autoNote(kSrc) }) : r.capOff ? off : T('Zählt automatisch, sobald ein Standort in {c} oder höchstens {km} km entfernt liegt', { km: CAP_KM, c: co.cap.name });
     return `
       <div class="t-opts">
-        <label class="t-opt${cLock ? ' locked' : ''}">
-          <input type="checkbox" role="switch" data-k="c" aria-label="${T('Hier war ich')}"${cNote ? ' aria-describedby="t-cn"' : ''} ${r.been ? 'checked' : ''} ${cLock ? 'disabled' : ''}>
-          <span><b>${T('Hier war ich')}</b>${cNote ? `<small id="t-cn">${cLock ? '<i class="t-lock" aria-hidden="true"></i>' : ''}${esc(cNote)}</small>` : ''}</span>
+        <label class="t-opt">
+          <input type="checkbox" role="switch" data-k="c" aria-label="${T('Hier war ich')}"${cNote ? ' aria-describedby="t-cn"' : ''} ${r.been ? 'checked' : ''}>
+          <span><b>${T('Hier war ich')}</b>${cNote ? `<small id="t-cn">${esc(cNote)}</small>` : ''}</span>
         </label>
-        <label class="t-opt${kLock ? ' locked' : ''}">
-          <input type="checkbox" role="switch" data-k="k" aria-label="${T('In der Hauptstadt {c} war ich', { c: esc(co.cap.name) })}" aria-describedby="t-kn" ${r.cap ? 'checked' : ''} ${kLock ? 'disabled' : ''}>
-          <span><b>${T('In der Hauptstadt war ich')}</b><small id="t-kn">${kLock ? '<i class="t-lock" aria-hidden="true"></i>' : ''}${esc(kNote)}</small></span>
+        <label class="t-opt">
+          <input type="checkbox" role="switch" data-k="k" aria-label="${T('In der Hauptstadt {c} war ich', { c: esc(co.cap.name) })}" aria-describedby="t-kn" ${r.cap ? 'checked' : ''}>
+          <span><b>${T('In der Hauptstadt war ich')}</b><small id="t-kn">${esc(kNote)}</small></span>
         </label>
       </div>
-      ${cLock ? `<p class="help">${T('Automatisch erkannte Länder kannst du hier nicht abwählen. Entferne dafür den Standort am Tagebuchtag oder am Eintrag.')}</p>` : ''}`;
+      ${cSrc ? `<p class="help">${T('Automatisch erkannt, aber du warst nicht dort? Schalte es hier aus. Der Eintrag und sein Ort bleiben erhalten.')}</p>` : ''}`;
   };
   const bind = () => modalLayer.querySelectorAll('[data-k]').forEach(inp => inp.addEventListener('change', async () => {
     const on = inp.checked, k = inp.dataset.k;
     // Land aus: auch die Hauptstadt aus. Hauptstadt an: das Land gleich mit eintragen.
-    const ch = k === 'c' ? (on ? [['c', iso, true]] : [['c', iso, false], ['k', iso, false]]) : (on ? [['k', iso, true], ['c', iso, true]] : [['k', iso, false]]);
+    const r = travelState().byIso.get(iso), cx = !!(r.cAuto || r.capAuto), kx = !!r.capAuto;
+    const ch = k === 'c' ? (on ? [['c', iso, true]] : [['c', iso, false, cx], ['k', iso, false, kx]]) : (on ? [['k', iso, true], ['c', iso, true]] : [['k', iso, false, kx]]);
     await setTravel(ch);
     refreshTravel();
     // Nur den Inhalt austauschen, das Fenster bleibt offen und ruhig
