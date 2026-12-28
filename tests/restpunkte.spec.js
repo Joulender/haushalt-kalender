@@ -41,6 +41,7 @@ test('Schmales Handy: Serie im Tagebuch und Stummschalten ohne Überlappung, Zah
   await openApp(page);
   await createProfile(page);
   await page.evaluate(() => { S.view = 'diary'; renderApp(); });
+  await page.locator('.streak-side').waitFor();
   const over = await page.evaluate(() => {
     const [a, b] = ['.streak-num', '.streak-side'].map(s => { const r = document.createRange(); r.selectNodeContents(document.querySelector(s)); return r.getBoundingClientRect(); });
     return a.right > b.left && a.left < b.right && a.bottom > b.top + 1 && a.top < b.bottom;
