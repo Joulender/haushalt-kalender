@@ -1181,6 +1181,7 @@ const EN = {
  "Deine Vorlagen": "Your templates",
  "Vorlagen verwalten": "Manage templates",
  "Vorlagen": "Templates",
+ "Nur Notizen": "Notes only",
  "Vorlage ändern": "Edit template",
  "Vorlage löschen": "Delete template",
  "Vorlage speichern": "Save template",

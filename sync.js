@@ -145,10 +145,13 @@ async function putFile(path, bytes, message, sha) {
 const extOf = m => (m.type === 'audio' ? (m.mime?.includes('webm') ? 'webm' : m.mime?.includes('ogg') ? 'ogg' : 'm4a') : 'jpg');
 const mediaPath = (pid, m, encrypted) => `profiles/${pid}/media/${m.id}.${encrypted ? 'bin' : extOf(m)}`;
 
+// „Heute beim Öffnen zeigen“: Wert und Zeitstempel, nur wenn beides gültig ist. Zeiten aus der Zukunft (falsche Uhr) zählen als jetzt.
+const todayOf = p => (typeof p?.today === 'boolean' && Number.isFinite(p.todayAt) && p.todayAt > 0 ? { today: p.today, todayAt: Math.min(p.todayAt, Date.now()) } : {});
+
 function cloudDoc(profile, snap) {
   return {
     app: 'haushalt-kalender', version: 1, kind: 'online-backup',
-    profile: { id: profile.id, name: profile.name, color: profile.color, ...(profile.lang ? { lang: profile.lang } : {}), metaAt: profile.metaAt || 0, pin: profile.pin || null, createdAt: profile.createdAt, ...(profile.travel ? { travel: profile.travel } : {}), ...(profile.tpls?.length ? { tpls: profile.tpls } : {}), ...(profile.friends?.length ? { friends: profile.friends } : {}), ...(profile.fcats?.length ? { fcats: profile.fcats } : {}) },
+    profile: { id: profile.id, name: profile.name, color: profile.color, ...(profile.lang ? { lang: profile.lang } : {}), ...todayOf(profile), metaAt: profile.metaAt || 0, pin: profile.pin || null, createdAt: profile.createdAt, ...(profile.travel ? { travel: profile.travel } : {}), ...(profile.tpls?.length ? { tpls: profile.tpls } : {}), ...(profile.friends?.length ? { friends: profile.friends } : {}), ...(profile.fcats?.length ? { fcats: profile.fcats } : {}) },
     notes: snap.notes, entries: snap.entries,
     diary: snap.diary.map(d => ({ ...d })),
     media: snap.media.map(m => ({ id: m.id, date: m.date, type: m.type, mime: m.mime, duration: m.duration || 0, createdAt: m.createdAt })),
@@ -284,6 +287,16 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
       if (S.profile?.id === pid) { Object.assign(S.profile, { name: next.name, color: next.color, lang: next.lang, metaAt: next.metaAt }); setLang(next.lang || 'de'); }
       await loadProfiles();
       profChanged = true;
+    }
+  }
+  // „Heute“-Fenster an oder aus: eigener Zeitstempel, damit es Name und Farbe nicht überschreibt
+  const rt = todayOf(rp);
+  if (rt.todayAt) {
+    const prof = await DB.get('profiles', pid);
+    if (prof && rt.todayAt > (prof.todayAt || 0)) {
+      await rawPut('profiles', { ...prof, ...rt });
+      if (S.profile?.id === pid) Object.assign(S.profile, rt);
+      await loadProfiles();
     }
   }
   if (remote.profile?.travel) {
@@ -869,6 +882,7 @@ async function cloudRestore() {
   // Die PIN gehört zum Gerät: ein vorhandenes Profil behält seine, ein neu angelegtes übernimmt die gesicherte
   const profile = { ...(exists || {}), id: pid, name: prof.name, color: prof.color, lang: exists?.lang || (prof.lang === 'en' ? 'en' : 'de'), metaAt: prof.metaAt || 0, pin: exists ? exists.pin || null : prof.pin || null, createdAt: prof.createdAt || Date.now(), lastBackupAt: Date.now() };
   if (prof.travel) profile.travel = mergeTravel(exists?.travel, prof.travel);
+  if ((prof.todayAt || 0) > (exists?.todayAt || 0)) Object.assign(profile, todayOf(prof));
   try {
     await rawPut('profiles', profile);
     await DB.replaceProfileData(pid, {

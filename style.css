@@ -1934,6 +1934,9 @@ body:has(#modal-layer:not([hidden])) #toast { bottom: auto; top: calc(var(--safe
 .cf-type svg { width: 13px; height: 13px; }
 .cf-tpl svg { color: var(--c); }
 .nt-gear-l { display: none; }
+/* Handy: Zahnrad mit kleinem Wort darunter, sonst errät man nicht, was es öffnet */
+@media (max-width: 999px) { .nt-gear { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; width: auto; height: auto; padding: 0 9px 0 4px; } }
+.nt-gear-s { font-size: 11px; font-weight: 600; line-height: 1.1; }
 /* Desktop: Reiter der Notizen als Seitenleiste */
 @media (min-width: 1000px) {
   .notes-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 28px; align-items: start; }
@@ -1943,6 +1946,7 @@ body:has(#modal-layer:not([hidden])) #toast { bottom: auto; top: calc(var(--safe
   .notes-grid .nt-gear { display: flex; flex-direction: row; width: 100%; height: 38px; justify-content: flex-start; gap: 8px; padding: 0 12px; border-radius: 12px; font-size: 13.5px; font-weight: 600; }
   .notes-grid .nt-gear svg { width: 18px; height: 18px; }
   .notes-grid .nt-gear-l { display: inline; }
+  .notes-grid .nt-gear-s { display: none; }
 }
 .hol-sel { min-height: 36px; max-width: 62%; padding: 0 10px; border: 0; border-radius: 10px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 14px; }
 .hol-help:empty { display: none; }
@@ -1957,7 +1961,7 @@ body:has(#modal-layer:not([hidden])) #toast { bottom: auto; top: calc(var(--safe
 /* ---------- Vorlagen: eigene Reiter, Zahnrad, Plus-Menü ---------- */
 .ntabs-row { display: flex; align-items: center; gap: 4px; margin: 0 -16px 14px 0; }
 .ntabs-row .ntabs { flex: 1; min-width: 0; margin: 0 0 0 -16px; padding-right: 20px; -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 24px), transparent); }
-.nt-gear { flex: none; width: 40px; height: 40px; color: var(--muted); }
+.nt-gear { flex: none; min-width: 44px; min-height: 44px; color: var(--muted); }
 .nt-gear svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .nt-tpl { color: var(--c); }
 .ntabs [role=tab][aria-selected="true"] .nt-tpl { color: inherit; }
@@ -2128,6 +2132,7 @@ body:has(#modal-layer:not([hidden])) #toast { bottom: auto; top: calc(var(--safe
 .gm-mute-h svg, .gm-mute-st svg { width: 18px; height: 18px; color: var(--muted); }
 .gm-mute-opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .gm-mute-opts .btn { min-height: 44px; justify-content: center; padding-inline: 6px; }
+@media (max-width: 379px) { .gm-mute-opts .btn { padding-inline: 2px; font-size: 13.5px; white-space: nowrap; } }
 .gm-dnav-in .icon-btn { position: relative; }
 .gm-dnav-in .icon-btn .gm-dot { position: absolute; top: 8px; right: 6px; margin: 0; width: 8px; height: 8px; }
 .gm-totoday { margin: -6px 0 0; text-align: center; }
@@ -2278,6 +2283,8 @@ button.diary-date { font: inherit; color: inherit; background: none; }
 .leaflet-touch .leaflet-bar a, .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; }
 .streak-top { flex-wrap: wrap; }
 .streak-num { flex-wrap: wrap; row-gap: 2px; }
+/* Schmale Handys: Status und Rekord in eine eigene Zeile, sonst laufen beide Texte ineinander */
+@media (max-width: 429px) { .streak-side { flex: 1 0 100%; flex-flow: row wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; text-align: left; } }
 
 /* Notizen-Reiter: „Alle“ bleibt links stehen, nur die anderen wischen darunter weg */
 .ntabs-row .ntabs { overflow: visible; scroll-snap-type: none; gap: 0; padding-right: 0; -webkit-mask-image: none; mask-image: none; }

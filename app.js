@@ -1102,7 +1102,7 @@ const moreToggle = (key, open, n) => `<button type="button" class="more-toggle${
 const OPEN_MAX = 6, NOTES_MAX = 5;
 
 // Reiter im Notizen-Tab. Der zuletzt gewählte bleibt pro Profil gemerkt.
-const NOTE_TABS = [['all', 'Alle'], ['task', 'Aufgaben'], ['event', 'Termine'], ['special', 'Besondere Tage'], ['note', 'Notizen']];
+const NOTE_TABS = [['all', 'Alle'], ['task', 'Aufgaben'], ['event', 'Termine'], ['special', 'Besondere Tage'], ['note', 'Nur Notizen']];
 // Dahinter je Vorlage ein eigener Reiter
 const noteTabs = () => [...NOTE_TABS, ...tplList().map(t => [`t-${t.id}`, t.name, t])];
 const notesTab = () => { const t = store.get(`hk.notesTab.${S.profile.id}`, 'all'); return noteTabs().some(x => x[0] === t) ? t : 'all'; };
@@ -1156,7 +1156,7 @@ function notesHTML() {
   const ntBtn = ([k, t, tp]) => `<button role="tab" id="ntab-${k}" aria-controls="ntab-pane" data-action="notes-tab" data-t="${k}" aria-selected="${k === tab}"${k === tab ? '' : ' tabindex="-1"'}>${tp ? `<span class="nt-ic nt-tpl" style="--c:${colorOf(tp.color)}" aria-hidden="true">${ICON_TPL}</span>${esc(t)}` : `${k === 'all' ? '' : `<span class="nt-ic" aria-hidden="true">${TYPE_ICON[k]}</span>`}${T(t)}`}</button>`;
   const [allTab, ...restTabs] = noteTabs();
   const tabs = `<div class="ntabs-row"><div class="ntabs" role="tablist" aria-label="${T('Was anzeigen')}">${ntBtn(allTab)}<div class="ntabs-sc">${restTabs.map(ntBtn).join('')}</div></div>
-    <button type="button" class="icon-btn nt-gear" data-action="tpl-manage" aria-label="${T('Vorlagen verwalten')}" title="${T('Vorlagen verwalten')}">${ICON_GEAR}<span class="nt-gear-l" aria-hidden="true">${T('Vorlagen verwalten')}</span></button></div>`;
+    <button type="button" class="icon-btn nt-gear" data-action="tpl-manage" aria-label="${T('Vorlagen verwalten')}" title="${T('Vorlagen verwalten')}">${ICON_GEAR}<span class="nt-gear-l" aria-hidden="true">${T('Vorlagen verwalten')}</span><span class="nt-gear-s" aria-hidden="true">${T('Vorlagen')}</span></button></div>`;
   const tp = tab.startsWith('t-') ? tplById(tab.slice(2)) : null;
   // Am Desktop stehen die Reiter als Seitenleiste links (wie die Kalenderliste bei Apple und Google)
   return `<div class="notes-grid">${tabs}<div class="ntab-pane" id="ntab-pane" role="tabpanel" aria-labelledby="ntab-${tab}">${tp ? tplTabHTML(tp) : tab === 'special' ? specialTabHTML() : tab === 'note' ? noteTabHTML() : notesListHTML(tab === 'all' ? null : tab)}</div></div>`;
@@ -3605,7 +3605,15 @@ async function enterProfile(p) {
 
 /* ---------- Beim Start: was heute noch ansteht ---------- */
 const todayPopDone = new Set(); // pro Profil einmal je App-Start
-const todayPopOn = (p = S.profile) => store.get(`hk.todayPop.${p.id}`, true) !== false;
+// Gilt auf allen Geräten: steht mit eigenem Zeitstempel am Profil. Ohne diesen zählt noch die alte Einstellung dieses Geräts.
+const todayPopOn = (p = S.profile) => (p.todayAt ? p.today !== false : store.get(`hk.todayPop.${p.id}`, true) !== false);
+async function setTodayPop(on) {
+  const p = S.profile;
+  p.today = on;
+  p.todayAt = Math.max(Date.now(), (p.todayAt || 0) + 1);
+  store.del(`hk.todayPop.${p.id}`);
+  await DB.put('profiles', p);
+}
 // Offene Einträge von heute, ohne schon vorbeie Uhrzeiten; Besondere Tage zuerst, dann nach Uhrzeit
 function todayLeft() {
   const now = new Date(), hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
@@ -3663,7 +3671,7 @@ function todayPopup(tries = 0, first = null) {
   // Fokus auf die Überschrift: Screenreader lesen sie vor, am Handy ist kein Eintrag scheinbar ausgewählt
   const h = $('#tp-title', modalLayer); h.tabIndex = -1; h.focus({ preventScroll: true });
   $('#tp-show', modalLayer)?.addEventListener('change', ev => {
-    if (ev.target.checked) store.del(`hk.todayPop.${S.profile.id}`); else store.set(`hk.todayPop.${S.profile.id}`, false);
+    setTodayPop(ev.target.checked);
     toast(ev.target.checked ? 'Wird beim Öffnen der App gezeigt' : 'Wird nicht mehr gezeigt. Du kannst es in den Einstellungen wieder einschalten.');
   });
 }
@@ -3897,7 +3905,7 @@ function profileMenu(tab = S.menuTab || 'settings') {
   $('#hol-on')?.addEventListener('change', ev => setHol({ off: !ev.target.checked }));
   $('#hol-legal')?.addEventListener('change', ev => setHol({ legal: ev.target.checked }));
   $('#hol-state')?.addEventListener('change', ev => setHol({ s: ev.target.value }));
-  $('#today-pop')?.addEventListener('change', ev => { if (ev.target.checked) store.del(`hk.todayPop.${p.id}`); else store.set(`hk.todayPop.${p.id}`, false); });
+  $('#today-pop')?.addEventListener('change', ev => setTodayPop(ev.target.checked));
   $('#maps-app')?.addEventListener('change', ev => {
     const m = MAPS_APPS.some(([k]) => k === ev.target.value) ? ev.target.value : 'auto';
     if (m === 'auto') store.del('hk.maps'); else store.set('hk.maps', m);

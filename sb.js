@@ -838,6 +838,7 @@ async function acctBringHome(res, pin) {
       const profile = {
         id: pid, name: (prof.name || me?.name || res.handle).slice(0, 40), color: COLORS.some(c => c[0] === (prof.color || me?.color)) ? prof.color || me.color : COLORS[0][0],
         lang: prof.lang === 'en' ? 'en' : 'de', metaAt: prof.metaAt || 0, pin: await makePin(pin), createdAt: prof.createdAt || Date.now(),
+        ...todayOf(prof),
         ...(prof.travel ? { travel: prof.travel } : {}),
         ...(Array.isArray(prof.tpls) ? { tpls: mergeTpls(prof.tpls, []) } : {}),
       };
