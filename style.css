@@ -2507,4 +2507,4 @@ form:has([name=ntype][value=note]:checked) .no-note { display: none !important; 
   .ag-head > div:first-child { flex: 1 1 auto; min-width: 0; }
   .ag-acts { flex: none; }
 }
-@media (max-width: 379px) { .cal-tools { gap: 2px; } .cal-tools:not(:has(.wk-style)) { flex-wrap: nowrap; } .cal-tools .seg > button { padding: 0 9px; } .cal-tools .today-btn { padding-inline: 9px; } }
+@media (max-width: 379px) { .cal-tools { gap: 2px; } .cal-tools .seg > button { padding: 0 5px; font-size: 13.5px; } .cal-tools .today-btn { padding-inline: 6px; font-size: 13.5px; } .cal-nav { gap: 0; margin-right: -10px; } }

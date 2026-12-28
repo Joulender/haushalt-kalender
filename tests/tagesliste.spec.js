@@ -10,6 +10,14 @@ for (const [width, height] of [[320, 568], [390, 664]]) {
     await createProfile(page);
     const ds = await page.evaluate(() => { S.cursor = new Date(2026, 10, 1); S.calSel = '2026-11-02'; renderApp(); scrollTo(0, 0); return '2026-11-18'; });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // Auch mit breiterer Ersatzschrift darf nichts über den Rand ragen (dann bricht die Leiste um)
+    expect(await page.evaluate(() => {
+      const r = document.documentElement;
+      r.style.setProperty('--font', 'Verdana, "DejaVu Sans", sans-serif');
+      const ok = r.scrollWidth <= innerWidth;
+      r.style.removeProperty('--font');
+      return ok;
+    })).toBe(true);
     const day = page.locator(`#cal-body [data-date="${ds}"]`);
     await day.click();
     await expect.poll(() => page.evaluate(ds => {
