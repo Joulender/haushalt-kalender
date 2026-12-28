@@ -19,6 +19,14 @@ function same(a: string, b: string) {
   return d === 0;
 }
 
+// Nur bekannte Push-Dienste (dieselbe Liste wie push_host_ok in der Datenbank), sonst wäre die Funktion ein Abruf-Dienst für beliebige Adressen
+export function pushHostOk(endpoint: string) {
+  let u: URL;
+  try { u = new URL(endpoint); } catch { return false; }
+  if (u.protocol !== 'https:' || u.port || u.username || u.password) return false;
+  return /^(fcm\.googleapis\.com|android\.googleapis\.com|jmt17\.google\.com|([a-z0-9-]+\.)+push\.apple\.com|([a-z0-9-]+\.)+push\.services\.mozilla\.com|([a-z0-9-]+\.)+notify\.windows\.com)$/.test(u.hostname);
+}
+
 let keyCache: CryptoKey | null = null;
 async function vapidKey(pub: string, priv: string) {
   if (keyCache) return keyCache;
@@ -66,10 +74,14 @@ export async function handle(req: Request) {
   let sent = 0, gone = 0, failed = 0;
   await Promise.all(list.map(async endpoint => {
     try {
+      if (!pushHostOk(endpoint)) { gone++; await rpc('push_gone', { p_endpoint: endpoint }); return; }
       const r = await fetch(endpoint, {
         method: 'POST',
+        redirect: 'manual', // Push-Dienste leiten nicht weiter
+        signal: AbortSignal.timeout(10000),
         headers: { Authorization: await vapidHeader(endpoint, pub, priv, sub), TTL: '1800', Urgency: 'high', 'Content-Length': '0' },
       });
+      await r.body?.cancel().catch(() => {});
       if (r.status === 404 || r.status === 410) { gone++; await rpc('push_gone', { p_endpoint: endpoint }); }
       else if (r.ok) sent++;
       else failed++;

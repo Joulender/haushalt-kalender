@@ -60,6 +60,7 @@ Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: *
 | `supabase/migrations/2026-12-15c_push.sql` | Erinnerungen bei geschlossener App (ab hk-v71). Danach die Schritte unter „Erinnerungen per Push“. Ohne sie kommen Erinnerungen nur bei offener App. |
 | `supabase/migrations/2026-12-15d_indizes_und_rechte.sql` | 9 fehlende Indizes (schneller bei vielen Gruppen und Einträgen) und `g_files_gone` nur noch für Gruppenmitglieder. **Nach** der Gruppen-E2E-Datei einspielen. |
 | `supabase/migrations/2026-12-15e_geraete.sql` | Übersicht „Angemeldete Geräte“ mit Abmelden einzelner Geräte (ab hk-v72). Nach den Dateien darüber einspielen. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
+| `supabase/migrations/2026-12-27_sicherheit.sql` | Sicherheit (ab hk-v74): Abgemeldete Geräte verlieren den Zugriff sofort, Push nur an bekannte Dienste, Sperren gilt für Gruppen-Einladungen, Obergrenzen, Speicher pro Person. Nach allen Dateien darüber einspielen, danach die Funktionen `push` und `ics` neu bereitstellen (beide `--no-verify-jwt`). Ältere App-Versionen laufen damit weiter. |
 
 Reihenfolge: genau wie in der Tabelle (die Buchstaben b, c, d, e im Dateinamen).
 
