@@ -843,11 +843,6 @@ form:has(input[name=kind][value=range]:checked) .st-seg { display: none; }
 .t-opt input:checked { background: #F08A24; }
 .t-opt input:checked::after { transform: translateX(18px); }
 .t-opt input:focus-visible { outline: 2.5px solid var(--accent); outline-offset: 2px; }
-.t-opt.locked { cursor: default; background: transparent; box-shadow: inset 0 0 0 1.5px var(--line-strong); }
-.t-opt.locked input { cursor: not-allowed; background: color-mix(in srgb, #F08A24 45%, var(--line-strong)); }
-.t-opt.locked input::after { box-shadow: none; background: rgba(255, 255, 255, .85); }
-.t-lock { display: inline-block; width: 9px; height: 8px; margin-right: 5px; border-radius: 2px; background: currentColor; position: relative; top: -1px; }
-.t-lock::before { content: ""; position: absolute; left: 1.5px; bottom: 6px; width: 4px; height: 4px; border: 1.5px solid currentColor; border-bottom: 0; border-radius: 4px 4px 0 0; }
 body:has(#modal-layer:not([hidden])), body:has(#page-layer:not([hidden])) { overflow: hidden; }
 @media (prefers-color-scheme: dark) {
   .t-auto { color: #FFD3A8; background: #4A2C10; }
@@ -1695,7 +1690,6 @@ input[type=time]:focus, input[type=date]:focus { border-color: var(--accent-fill
 .t-dot.on { width: 8px; height: 8px; background: var(--map-cap); box-shadow: 0 0 0 4px var(--map-visited); margin: 0 4px; }
 .t-abc button[aria-pressed=true] { background: var(--accent-fill); color: var(--accent-ink); }
 .t-opt input:checked { background: var(--accent-fill); }
-.t-opt.locked input { background: color-mix(in srgb, var(--accent-fill) 45%, var(--line-strong)); }
 .t-home { background: var(--map-ui); color: var(--map-ui-ink); }
 .t-menu { background: var(--map-ui); }
 .t-menu button { color: var(--map-ui-ink); }
