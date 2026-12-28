@@ -209,7 +209,9 @@ function mergeTravel(a, b) {
   for (const m of ['c', 'k']) for (const src of [a?.[m], b?.[m]]) {
     for (const [iso, v] of Object.entries(src && typeof src === 'object' ? src : {})) {
       if (!/^[A-Z]{2}$/.test(iso) || !v || !Number.isFinite(v.at)) continue;
-      if (!out[m][iso] || v.at > out[m][iso].at) out[m][iso] = { v: !!v.v, at: v.at };
+      const o = out[m][iso], x = v.x === true && !v.v;
+      // x (automatisch Erkanntes ausgeschaltet) kennt eine ältere App-Version nicht: bei gleichem Stand bleibt es erhalten
+      if (!o || v.at > o.at || (v.at === o.at && x && !o.v)) out[m][iso] = { v: !!v.v, at: v.at, ...(x ? { x: true } : {}) };
     }
   }
   return out;
@@ -263,7 +265,7 @@ function mergeList(a, b, clean, ok = () => true) {
 const mergeFriends = (a, b) => mergeList(a, b, cleanFriend, f => UUID_RE.test(f.id));
 const mergeFcats = (a, b) => mergeList(a, b, cleanFcat);
 const sameList = (a, b, m) => { const k = l => JSON.stringify(m(l, []).sort((x, y) => x.id.localeCompare(y.id))); return k(a) === k(b); };
-const sameTravel = (a, b) => ['c', 'k'].every(m => { const x = a?.[m] || {}, y = b?.[m] || {}; return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(k => y[k] && y[k].v === x[k].v && y[k].at === x[k].at); });
+const sameTravel = (a, b) => ['c', 'k'].every(m => { const x = a?.[m] || {}, y = b?.[m] || {}; return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(k => y[k] && y[k].v === x[k].v && y[k].at === x[k].at && !!y[k].x === !!x[k].x); });
 
 const sameObj = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
