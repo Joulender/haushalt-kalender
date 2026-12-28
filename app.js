@@ -1024,6 +1024,18 @@ function calendarHTML() {
   return head + calFilterHTML(...span) + hint + `<div class="cal-split"><div class="cal-body" id="cal-body">${body}</div>${agendaHTML()}</div>` + legend;
 }
 
+// Handy, Monat: Nach dem Tippen auf einen Tag rückt seine Liste ins Bild. Der gewählte Tag bleibt dabei sichtbar.
+let showAgendaT = 0;
+function showAgenda(ds) {
+  if (WIDE.matches || S.view !== 'calendar' || S.calMode !== 'month' || S.calSel !== ds || sheetOpen || !modalLayer.hidden) return;
+  const ag = $('.agenda'), day = document.querySelector(`#cal-body [data-date="${ds}"]`);
+  if (!ag || !day) return;
+  const a = ag.getBoundingClientRect(), top = $('.topbar')?.getBoundingClientRect().bottom || 0;
+  const end = $('.tabbar')?.getBoundingClientRect().top || innerHeight;
+  const dy = Math.min(a.top + Math.min(a.height, 230) - end, day.getBoundingClientRect().top - Math.max(0, top) - 8);
+  if (dy > 4) scrollBy({ top: dy, behavior: reduceMotion() ? 'auto' : 'smooth' });
+}
+
 // Ausgewählter Tag im Kalender (wie beim iPhone-Kalender): steht unter dem Monat als Liste
 const calSel = () => S.calSel || (S.calSel = todayIso());
 
@@ -7206,6 +7218,9 @@ const actions = {
     S.calPicked = true;
     renderView();
     document.querySelector(`#cal-body [data-date="${ds}"]`)?.focus({ preventScroll: true });
+    // Kurz warten: Ein schneller zweiter Tipp soll noch denselben Tag treffen und ihn öffnen
+    clearTimeout(showAgendaT);
+    showAgendaT = setTimeout(() => showAgenda(ds), 320);
   },
   'ag-open': el => openDay(calSel(), false, el.dataset.t),
   'ag-edit': el => openEntry(el.dataset.id),

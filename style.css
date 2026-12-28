@@ -2496,3 +2496,15 @@ form:has([name=ntype][value=note]:checked) .no-note { display: none !important; 
 /* Überschneidung beim Anlegen (nur ein Hinweis) */
 .ov-warn { color: color-mix(in srgb, #d08a00 55%, var(--ink)); font-weight: 600; margin: 2px 0 0; }
 .ov-warn::before { content: "⚠ "; }
+
+/* hk-v75 Tagesliste am Handy: Monat kompakter (dort stehen nur Punkte), damit die Liste des Tages schneller im Bild ist */
+@media (max-width: 699px) {
+  .cal-head { gap: 8px 20px; margin-bottom: 14px; }
+  .cal-pick-btn { flex-flow: row wrap; align-items: baseline; gap: 2px 10px; }
+  .cal-pick-btn small { margin-top: 0; }
+  .mgrid .day { min-height: 54px; padding-block: 4px; gap: 2px; }
+  .ag-head { flex-wrap: nowrap; align-items: center; }
+  .ag-head > div:first-child { flex: 1 1 auto; min-width: 0; }
+  .ag-acts { flex: none; }
+}
+@media (max-width: 379px) { .cal-tools { gap: 2px; } .cal-tools:not(:has(.wk-style)) { flex-wrap: nowrap; } .cal-tools .seg > button { padding: 0 9px; } .cal-tools .today-btn { padding-inline: 9px; } }
