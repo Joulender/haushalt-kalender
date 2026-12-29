@@ -121,6 +121,27 @@ const langField = sel => `<fieldset class="field"><legend>Sprache / Language</le
 const wdIdx = d => (d.getDay() + 6) % 7;
 const dayDiff = (a, b) => Math.round((parse(a) - parse(b)) / 86400000);
 
+const lastDom = (y, m) => new Date(y, m + 1, 0).getDate();
+// Monatlich gibt es vier Arten (r.mon); alles Weitere ergibt sich aus dem Bezugstag:
+// ohne = am selben Tag (31. fällt in kurzen Monaten auf den letzten), nth = am 2. Dienstag, lastwd = am letzten Dienstag, last = am letzten Tag
+const MON_KINDS = ['nth', 'lastwd', 'last'];
+function monDom(r, y, m) {
+  const st = parse(r.anchor || r.start), last = lastDom(y, m);
+  if (r.mon === 'last') return last;
+  if (r.mon === 'nth' || r.mon === 'lastwd') {
+    const first = 1 + ((wdIdx(st) - wdIdx(new Date(y, m, 1)) + 7) % 7), k = Math.ceil(st.getDate() / 7);
+    if (r.mon === 'nth' && k < 5) return first + (k - 1) * 7;
+    return first + Math.floor((last - first) / 7) * 7;
+  }
+  return Math.min(st.getDate(), last);
+}
+// Neuer Bezugstag: Die Art bleibt, solange sie zum Tag passt (der 3. ist kein letzter Tag des Monats)
+function monFix(r) {
+  const d = parse(r.anchor), dom = d.getDate(), last = lastDom(d.getFullYear(), d.getMonth());
+  if (r.mon === 'last' && dom !== last) delete r.mon;
+  else if (r.mon === 'nth' && dom > 28) r.mon = 'lastwd';
+  else if (r.mon === 'lastwd' && dom <= last - 7) r.mon = 'nth';
+}
 // r.start = ab wann die Regel gilt, r.anchor = Bezugstag für Takt und Monatstag
 function occursRaw(r, ds) {
   if (!r || ds < r.start || (r.until && ds > r.until)) return false;
@@ -133,9 +154,7 @@ function occursRaw(r, ds) {
   }
   if (r.freq === 'monthly') {
     const m = (d.getFullYear() - st.getFullYear()) * 12 + d.getMonth() - st.getMonth();
-    if (m % r.interval) return false;
-    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-    return d.getDate() === Math.min(st.getDate(), last);
+    return m % r.interval === 0 && d.getDate() === monDom(r, d.getFullYear(), d.getMonth());
   }
   // Jedes Jahr am selben Tag; ein 29. Februar fällt in anderen Jahren auf den 28.
   if (r.freq === 'yearly') {
@@ -172,22 +191,32 @@ async function moveOccurrence(noteId, ds, { all = false, date = null, time } = {
     return { id: e.id, date: e.date };
   }
   const shift = Math.round((parse(nd) - parse(ds)) / 864e5);
+  // Bei „am 2. Dienstag“ liegt der verschobene Tag jeden Monat anders: im selben Monat nach der neuen Regel suchen
+  const moved = old.freq === 'monthly' && old.mon ? { ...old, anchor: nd } : null;
+  if (moved) monFix(moved);
+  const months = s => (parse(s).getFullYear() * 12) + parse(s).getMonth();
+  const mv1 = s => {
+    if (!moved) return iso(addDays(parse(s), shift));
+    const m = months(s) + months(nd) - months(ds), y = Math.floor(m / 12);
+    return iso(new Date(y, m % 12, monDom(moved, y, m % 12)));
+  };
   const apply = x => {
     if (time !== undefined) { if (time) x.time = !time.to && x.time?.over ? { ...time, over: x.time.over } : time; else delete x.time; }
     if (date) {
       x.start = nd; x.anchor = nd;
+      if (moved) { if (moved.mon) x.mon = moved.mon; else delete x.mon; }
       if (x.freq === 'weekly') x.days = [...new Set((x.days || []).map(d => (((d + shift) % 7) + 7) % 7))];
       // Übersprungene und einzeln geänderte Tage wandern mit
-      x.skips = [...new Set((x.skips || []).filter(s => s >= ds).map(s => iso(addDays(parse(s), shift))))];
+      x.skips = [...new Set((x.skips || []).filter(s => s >= ds).map(mv1))];
       x.skips.forEach(s => { n.skipAt = { ...(n.skipAt || {}), [s]: Date.now() }; });
     }
   };
   const cut = nd < ds ? nd : ds;
   if (date && shift) {
     const mv = S.entries.filter(e => e.noteId === noteId && e.occ && e.status === 'planned' && !isRange(e) && e.date >= ds && occursRaw(old, e.date) && !(old.skips || []).includes(e.date));
-    for (const e of mv) { e.date = iso(addDays(parse(e.date), shift)); await DB.put('entries', e); }
+    for (const e of mv) { e.date = mv1(e.date); await DB.put('entries', e); }
     // Einzeln verschobene bleiben, wo sie sind; nur der Tag, von dem sie kommen, wandert mit
-    for (const e of S.entries.filter(e => e.noteId === noteId && e.movedFrom >= ds)) { e.movedFrom = iso(addDays(parse(e.movedFrom), shift)); await DB.put('entries', e); }
+    for (const e of S.entries.filter(e => e.noteId === noteId && e.movedFrom >= ds)) { e.movedFrom = mv1(e.movedFrom); await DB.put('entries', e); }
   }
   if (old.start >= cut) apply(old);
   else {
@@ -237,8 +266,8 @@ const seriesFirst = n => {
 
 // Übersprungene Termine zählen hier mit: Ein übersprungener Termin ist erledigt, kein Grund, den vorigen wieder rot zu zeigen.
 function nextOccNote(n, afterDs, limit = 800) {
-  // Alle paar Jahre: weit genug vorausschauen
-  if (n.recur?.freq === 'yearly') limit = Math.max(limit, 366 * (n.recur.interval || 1) + 2);
+  // Große Abstände (alle paar Jahre, alle 40 Monate): weit genug vorausschauen
+  if (n.recur) limit = Math.max(limit, ({ yearly: 366, monthly: 31, weekly: 7 }[n.recur.freq] || 1) * (n.recur.interval || 1) + 31);
   let d = addDays(parse(afterDs), 1);
   for (let i = 0; i < limit; i++, d = addDays(d, 1)) {
     const ds = iso(d);
@@ -336,12 +365,20 @@ function recurringOpen() {
   return out;
 }
 
+// „am 2. Dienstag“, „am letzten Dienstag“, „am letzten Tag des Monats“
+function monText(r) {
+  const st = parse(r.anchor || r.start), w = st.toLocaleDateString(LOC(), { weekday: 'long' }), k = Math.ceil(st.getDate() / 7);
+  if (r.mon === 'last') return T('am letzten Tag');
+  if (r.mon === 'nth' && k < 5) return T('am {k} {w}', { k: LANG.cur === 'en' ? ['1st', '2nd', '3rd', '4th'][k - 1] : `${k}.`, w });
+  return T('am letzten {w}', { w });
+}
 function recurText(r) {
   if (!r) return '';
   const n = r.interval;
   let t;
   if (r.freq === 'daily') t = n === 1 ? T('Jeden Tag') : T('Alle {n} Tage', { n });
   else if (r.freq === 'weekly') t = T(n === 1 ? 'Jede Woche am {d}' : 'Alle {n} Wochen am {d}', { n, d: [...r.days].sort().map(i => WD[i]).join(', ') });
+  else if (r.freq === 'monthly' && r.mon) t = T(n === 1 ? 'Jeden Monat {d}' : 'Alle {n} Monate {d}', { n, d: monText(r) });
   else if (r.freq === 'monthly') t = T(n === 1 ? 'Jeden Monat am {d}.' : 'Alle {n} Monate am {d}.', { n, d: parse(r.anchor || r.start).getDate() });
   else t = T(n === 1 ? 'Jedes Jahr am {d}' : 'Alle {n} Jahre am {d}', { n, d: fmt(r.anchor || r.start, { day: 'numeric', month: 'long' }) });
   return r.until ? T('{t}, bis {d}', { t, d: fmtShort(r.until) }) : t;
@@ -762,6 +799,30 @@ function calHidden() {
   return S.calHidden;
 }
 const calShows = e => { const n = noteById(e.noteId); return !calHidden().has(typeOf(n)) && !(n?.tpl && calHidden().has(`t-${n.tpl}`)) && (!calFilter().size || calFilter().has(e.noteId)) && (typeof whoShows !== 'function' || whoShows(n)); };
+// Gerade Angelegtes ist durch Filter oder ausgeblendete Arten nicht zu sehen: sagen und mit einem Tipp zeigen
+function hiddenToast(n, ds, said) {
+  if (!ds || calShows({ noteId: n.id })) return false;
+  toastAct(`${said}. ${T('Im Kalender ist er gerade ausgeblendet.')}`, 'Zeigen', () => {
+    const x = noteById(n.id);
+    if (!x) return;
+    const h = calHidden(), f = calFilter();
+    h.delete(typeOf(x)); h.delete(`t-${x.tpl}`);
+    store.set(`hk.calTypes.${S.profile.id}`, [...h]);
+    if (f.size) { f.add(x.id); saveCalFilter(); }
+    if (typeof whoShows === 'function' && !whoShows(x)) store.set(whoFilterKey(), '');
+    calJump(ds);
+  });
+  return true;
+}
+// Im Kalender zu einem Tag springen; open: den Tag auch öffnen
+async function calJump(ds, open = false) {
+  if (S.view !== 'calendar') actions.tab({ dataset: { tab: 'calendar' } });
+  const d = parse(ds);
+  S.cursor = S.calMode === 'month' ? new Date(d.getFullYear(), d.getMonth(), 1) : d;
+  S.calSel = ds; S.calPicked = true; S.pick = null;
+  renderView();
+  if (open) await openDay(ds);
+}
 function saveCalFilter() { store.set(`hk.calFilter.${S.profile.id}`, [...calFilter()]); }
 
 /* Feiertage: pro Profil Land, Bundesland, „nur gesetzliche“ oder ganz aus. Keine Einträge, nur zum Anzeigen. */
@@ -769,7 +830,7 @@ const holCfg = () => S.profile?.hol || {};
 const holsOf = ds => (typeof HOLIDAYS === 'undefined' ? [] : HOLIDAYS.forDay(ds, holCfg()));
 const calHols = ds => (calHidden().has('hol') ? [] : holsOf(ds));
 // Hinweis zu Feiertagen einzelner Länder: bei ein oder zwei Ländern mit Namen
-const holNote = h => (!h.note ? '' : h.states?.length === 1 ? T('nur in {s}', { s: T(h.states[0]) }) : h.states?.length === 2 ? T('in {a} und {b}', { a: T(h.states[0]), b: T(h.states[1]) }) : T(h.note));
+const holNote = h => (h.extra ? `${holNote({ ...h, extra: '' })}, ${T(h.extra)}` : !h.note ? '' : h.states?.length === 1 ? T('nur in {s}', { s: T(h.states[0]) }) : h.states?.length === 2 ? T('in {a} und {b}', { a: T(h.states[0]), b: T(h.states[1]) }) : T(h.note));
 const holName = h => T(h.name) + (h.note ? ` (${holNote(h)})` : '');
 const holNames = list => list.map(holName).join(', ');
 // Zeile in der Tagesliste und unter dem Kalender: ganz oben, nicht anklickbar
@@ -827,9 +888,9 @@ function calFilterHTML(first, last, unitLabel) {
 }
 
 // Weist Zeiträumen pro Kalenderzeile feste Spuren zu, damit ein Balken über mehrere Tage auf derselben Höhe bleibt.
-function rangeLanes(days) {
+function rangeLanes(days, skip = null) {
   const first = iso(days[0]), last = iso(days[days.length - 1]);
-  const ranges = S.entries.filter(e => isRange(e) && noteById(e.noteId) && calShows(e) && e.date <= last && e.end >= first)
+  const ranges = S.entries.filter(e => isRange(e) && !skip?.(e) && noteById(e.noteId) && calShows(e) && e.date <= last && e.end >= first)
     .sort((a, b) => a.date.localeCompare(b.date) || b.end.localeCompare(a.end));
   const laneEnd = [];
   const lane = new Map();
@@ -2543,16 +2604,19 @@ function recurFields(r, inline = false) {
           ${inline ? '' : `<option value="" ${freq === '' ? 'selected' : ''}>${T('Nicht wiederholen')}</option>`}
           <option value="daily" ${freq === 'daily' ? 'selected' : ''}>${T('Jeden Tag')}</option>
           <option value="weekly" ${freq === 'weekly' ? 'selected' : ''}>${T('An Wochentagen')}</option>
-          <option value="monthly" ${freq === 'monthly' ? 'selected' : ''}>${T('Jeden Monat am selben Tag')}</option>
+          <option value="monthly" ${freq === 'monthly' ? 'selected' : ''}>${T('Jeden Monat')}</option>
           <option value="yearly" ${freq === 'yearly' ? 'selected' : ''}>${T('Jedes Jahr am selben Tag')}</option>
         </select>
-        <select name="interval" class="r-more" aria-label="${T('Abstand')}">${[1, 2, 3, 4].map(i => `<option value="${i}" ${(r?.interval || 1) === i ? 'selected' : ''}>${intervalLabel(freq || 'weekly', i)}</option>`).join('')}</select>
+        <label class="r-more r-int"><span>${T('Abstand')}</span><input type="number" name="interval" min="1" max="${MAX_INTERVAL}" step="1" inputmode="numeric" value="${r?.interval || 1}"><span class="r-unit">${intervalUnit(freq || 'weekly', r?.interval || 1)}</span></label>
       </div>
+      <select name="rmon" class="r-monthly" aria-label="${T('An welchem Tag im Monat')}">${monOptions(start, r?.freq === 'monthly' ? r.mon : '')}</select>
       <div class="r-days r-weekly" role="group" aria-label="${T('Wochentage')}">${WD.map((w, i) => `<label class="dchk"><input type="checkbox" name="rday" value="${i}" ${days.includes(i) ? 'checked' : ''}><span>${w}</span></label>`).join('')}</div>
       <div class="row r-more">
         <label class="field r-start"><span>${T('Ab')}</span><input type="date" name="rstart" value="${start}"></label>
         <label class="field"><span>${T('Endet am (optional)')}</span><input type="date" name="runtil" value="${r?.until || ''}"></label>
+        <label class="field r-count"><span>${T('oder Anzahl Termine')}</span><input type="number" name="rcount" min="1" max="999" step="1" inputmode="numeric" placeholder="${T('z. B. 10')}"></label>
       </div>
+      <p class="r-more r-sum" role="status">${r ? esc(recurText(r)) : ''}</p>
       <div class="row r-more times${r?.time ? '' : ' no-task'}">
         <label class="field"><span><span class="only-event">${T('Uhrzeit')}</span><span class="no-event">${T('Uhrzeit (optional)')}</span></span><input type="time" name="rfrom" value="${r?.time?.from || ''}"></label>
         <label class="field"><span>${T('Ende (optional)')}</span><input type="time" name="rto" value="${r?.time?.to || ''}"></label>
@@ -2561,9 +2625,24 @@ function recurFields(r, inline = false) {
     </fieldset>`;
 }
 
-function intervalLabel(freq, i) {
-  const u = { daily: ['Jeden Tag', 'Tage'], weekly: ['Jede Woche', 'Wochen'], monthly: ['Jeden Monat', 'Monate'], yearly: ['Jedes Jahr', 'Jahre'] }[freq];
-  return i === 1 ? T(u[0]) : T('Alle {n} ' + u[1], { n: i });
+const MAX_INTERVAL = 99;
+const intervalUnit = (freq, i) => (LANG.cur === 'en'
+  ? { daily: ['day', 'days'], weekly: ['week', 'weeks'], monthly: ['month', 'months'], yearly: ['year', 'years'] }
+  : { daily: ['Tag', 'Tage'], weekly: ['Woche', 'Wochen'], monthly: ['Monat', 'Monate'], yearly: ['Jahr', 'Jahre'] })[freq][i === 1 ? 0 : 1];
+const readInterval = v => Math.min(MAX_INTERVAL, Math.max(1, Math.round(Number(v)) || 1));
+// Auswahl für „monatlich“, passend zum Startdatum. Einen 5. Dienstag gibt es nicht jeden Monat, dort bleibt „am letzten Dienstag“.
+function monOptions(start, sel) {
+  const r = { anchor: start, start }, dom = parse(start).getDate();
+  if (sel === 'nth' && dom > 28) sel = 'lastwd';
+  return [['', T('am {d}.', { d: dom })], ['nth', monText({ ...r, mon: 'nth' })], ['lastwd', monText({ ...r, mon: 'lastwd' })], ['last', monText({ ...r, mon: 'last' })]]
+    .map(([k, t]) => `<option value="${k}" ${k === (sel || '') ? 'selected' : ''}${k === 'nth' && dom > 28 ? ' hidden' : ''}>${esc(t)}</option>`).join('');
+}
+// Letzter Tag einer Serie nach so vielen Terminen. Ein erstes Datum, das nicht in den Takt fällt, zählt mit.
+function untilByCount(r, count, extraFirst = false) {
+  if (extraFirst && !occursRaw({ ...r, until: null }, r.start) && --count < 1) return r.start;
+  const max = { daily: 1, weekly: 7, monthly: 31, yearly: 366 }[r.freq] * r.interval * (count + 1), x = { ...r, until: null };
+  for (let d = parse(r.start), i = 0; i < max && d.getFullYear() < 2200; i++, d = addDays(d, 1)) if (occursRaw(x, iso(d)) && --count === 0) return iso(d);
+  return null;
 }
 
 function readRecur(fd) {
@@ -2573,7 +2652,12 @@ function readRecur(fd) {
   let days = fd.getAll('rday').map(Number);
   if (freq === 'weekly' && !days.length) days = [wdIdx(parse(start))];
   const time = validTime({ from: fd.get('rfrom'), to: fd.get('rto') });
-  return { freq, interval: Number(fd.get('interval')) || 1, days, start, anchor: start, until: fd.get('runtil') || null, skips: [], ...(time ? { time } : {}) };
+  const mon = freq === 'monthly' && MON_KINDS.includes(fd.get('rmon')) ? fd.get('rmon') : null;
+  const r = { freq, interval: readInterval(fd.get('interval')), days, start, anchor: start, until: fd.get('runtil') || null, skips: [], ...(mon ? { mon } : {}), ...(time ? { time } : {}) };
+  // „Nach 10 Mal“ wird zum Enddatum: So verstehen es auch andere Geräte, geteilte Serien und Kalender-Dateien
+  const count = Math.min(999, Math.round(Number(fd.get('rcount'))) || 0);
+  if (count > 0 && isDay(start)) r.until = untilByCount(r, count, fd.get('date') === start) || r.until;
+  return r;
 }
 
 // Prüft eine Uhrzeit aus zwei Feldern. Leer ist erlaubt (ohne Uhrzeit).
@@ -2588,11 +2672,14 @@ function recurError(fd) {
   if (!freq) return '';
   if (freq === 'weekly' && !fd.getAll('rday').length) return 'Wähle mindestens einen Wochentag.';
   const st = fd.get('rstart'), un = fd.get('runtil');
-  if (un && st && un < st) return 'Das Enddatum liegt vor dem Startdatum.';
+  const iv = Number(fd.get('interval') || 1), ct = fd.get('rcount');
+  if (!Number.isInteger(iv) || iv < 1 || iv > MAX_INTERVAL) return T('Der Abstand muss zwischen 1 und {n} liegen.', { n: MAX_INTERVAL });
+  if (ct && !(Number.isInteger(Number(ct)) && Number(ct) >= 1 && Number(ct) <= 999)) return 'Die Anzahl muss zwischen 1 und 999 liegen.';
+  if (un && st && un < st && !ct) return 'Das Enddatum liegt vor dem Startdatum.';
   return timeError(fd.get('rfrom'), fd.get('rto'));
 }
 
-const recurKey = r => r && JSON.stringify([r.freq, r.interval, r.freq === 'weekly' ? [...r.days].sort() : [], r.anchor || r.start, r.until || null]);
+const recurKey = r => r && JSON.stringify([r.freq, r.interval, r.freq === 'weekly' ? [...r.days].sort() : [], r.anchor || r.start, r.until || null, r.mon || '']);
 const sameRecur = (a, b) => recurKey(a) === recurKey(b);
 
 document.addEventListener('change', e => {
@@ -2602,12 +2689,21 @@ document.addEventListener('change', e => {
   if (m && !m.hidden) { m.hidden = true; m.textContent = ''; }
   const fs = e.target.closest('.recur');
   if (!fs) return;
-  if (e.target.name === 'freq') {
-    fs.dataset.freq = e.target.value;
-    const sel = fs.querySelector('[name=interval]');
-    [...sel.options].forEach((o, i) => { o.textContent = intervalLabel(e.target.value || 'weekly', i + 1); });
-  }
+  if (e.target.name === 'freq') fs.dataset.freq = e.target.value;
+  recurSync(fs, e.target.name);
 });
+document.addEventListener('input', e => { const fs = e.target.closest?.('.recur'); if (fs && ['interval', 'rcount'].includes(e.target.name)) recurSync(fs, e.target.name); });
+// Einheit, Monatsauswahl, Enddatum nach Anzahl und der Satz darunter („Alle 6 Wochen am Di, bis …“) folgen der Eingabe
+function recurSync(fs, name) {
+  const q = k => fs.querySelector(`[name=${k}]`), freq = q('freq').value, form = fs.closest('form');
+  if (!form || !q('interval')) return;
+  q('interval').closest('.r-int').querySelector('.r-unit').textContent = intervalUnit(freq || 'weekly', Number(q('interval').value) || 1);
+  if (isDay(q('rstart').value)) q('rmon').innerHTML = monOptions(q('rstart').value, q('rmon').value);
+  if (name === 'runtil') q('rcount').value = '';
+  const r = readRecur(new FormData(form)), ok = r && isDay(r.start) && !recurError(new FormData(form));
+  if (q('rcount').value && ok && r.until) q('runtil').value = r.until;
+  fs.querySelector('.r-sum').textContent = ok ? recurText(r) : '';
+}
 
 function swatches(sel) {
   return `<div class="swatches">${COLORS.map(([k, hex, name]) => (name = T(name), `
@@ -2616,7 +2712,7 @@ function swatches(sel) {
 
 const dupName = (title, exceptId) => {
   const t = (title || '').trim().toLowerCase();
-  return t && S.notes.some(n => n.id !== exceptId && n.title.toLowerCase() === t) ? T('Es gibt schon einen Eintrag „{n}“. Wähle einen anderen Namen.', { n: title.trim() }) : '';
+  return (t && S.notes.find(n => n.id !== exceptId && n.title.toLowerCase() === t)) || null;
 };
 
 // Name, Farbe, Wiederholung und Pause einer Notiz übernehmen. Eine geänderte Wiederholung gilt ab heute.
@@ -2839,11 +2935,22 @@ function npDraftRestore() {
 }
 
 // Duplizieren: neue Termin-Seite mit allem ausgefüllt, Name mit „(Kopie)“
-function dupEntry(e) {
-  const n = noteById(e.noteId);
+async function dupEntry(e) {
+  const n = noteById(e.noteId), r = n && repE(n, e) ? ruleFor(n, e.date) : null;
+  let recur = null, date = e.date;
+  if (r) {
+    const c = await confirmDialog({ title: 'Wiederholung duplizieren', text: T('Nur den Termin am {d} oder die ganze Serie? ({r})', { d: fmtShort(e.date), r: recurText(r) }), ok: 'Nur dieser Termin', extra: 'Ganze Serie', danger: false });
+    if (!c) return;
+    if (c === 'extra') {
+      recur = { ...r, skips: [] };
+      // „Am 31.“: in einem kurzen Monat beginnt die Kopie erst beim nächsten vollen Termin, sonst würde daraus „am 30.“
+      const dom = parse(r.anchor || r.start).getDate();
+      if ((r.freq === 'monthly' && !r.mon) || r.freq === 'yearly') for (let i = 0, d = date; i < 5 && d; i++, d = nextOccNote(n, d)) if (parse(d).getDate() === dom) { date = d; break; }
+    }
+  }
   let title = T('{n} (Kopie)', { n: n.title }).slice(0, 60);
   for (let i = 2; dupName(title, null) && i < 50; i++) title = T('{n} (Kopie {k})', { n: n.title, k: i }).slice(0, 60);
-  openNotePage({ type: 'event', date: e.date, time: timeOf(e) || rtimeOf(e) || null, dup: { title, color: n.color, link: n.link || '', end: e.end || null, allday: !timeOf(e) && !rtimeOf(e), loc: e.loc || null, details: detailsOf(e) || '' } });
+  openNotePage({ type: 'event', date, time: timeOf(e) || rtimeOf(e) || null, dup: { title, recur, color: n.color, link: n.link || '', end: e.end || null, allday: !timeOf(e) && !rtimeOf(e), loc: e.loc || null, details: detailsOf(e) || '' } });
 }
 
 function openNotePage({ noteId = null, entryId = null, date = null, type = null, time = null, tpl = null, dup = null } = {}) {
@@ -3162,6 +3269,14 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
     if (f.nlink) f.nlink.value = d.link;
     if (f.end && d.end) { f.end.value = d.end; const k = f.querySelector('[name=kind][value=range]'); if (k) k.checked = true; }
     if (f.allday && d.allday) f.allday.checked = true;
+    const over = NP.time?.over;
+    if (over && f.end) { f.end.value = iso(addDays(parse(f.date.value), 1)); f.eto.value = over; const k = f.querySelector('[name=kind][value=range]'); if (k) { k.checked = true; k.dispatchEvent(new Event('change', { bubbles: true })); } }
+    const fs = d.recur && f.querySelector('.recur');
+    if (fs) {
+      fs.closest('details').open = true;
+      fs.outerHTML = recurFields({ ...d.recur, start: f.date.value, anchor: f.date.value, time: null });
+      f.querySelector('.r-weekly').dataset.touched = '1';
+    }
   }
   // Bisher ohne Wiederholung: sie würde am Datum des Eintrags beginnen (nicht heute)
   if (n && !n.recur && f.rstart) {
@@ -3245,7 +3360,7 @@ async function saveNotePageNow(f) {
     if (!title) return fail(T('Bitte fülle „{l}“ aus.', { l: T('Name') }), '[name=title]');
     const special = fd.get('ntype') === 'special';
     if (special && !n && !fd.get('date')) return fail('Wähle das Datum, an dem der besondere Tag jedes Jahr ist.', '[name=date]');
-    const e1 = dupName(title, id) || (special ? readBorn(fd).error || '' : recurError(fd)) || (!n && fd.get('date') && !special ? readSpan(fd).error || '' : '');
+    const e1 = (special ? readBorn(fd).error || '' : recurError(fd)) || (!n && fd.get('date') && !special ? readSpan(fd).error || '' : '');
     if (e1) return fail(e1, special && readBorn(fd).error ? '[name=born]' : null);
   }
   const lk = String(fd.get('nlink') || '').trim();
@@ -3267,6 +3382,25 @@ async function saveNotePageNow(f) {
   let when = null;
   if (evW) { when = readEvWhen(fd); if (when.error) return fail(when.error, when.sel); }
   if (hasTime) { const te = timeError(from, to); if (te) return fail(te, from ? '[name=eto]' : '[name=efrom]'); }
+  // Denselben Namen gibt es schon: fragen statt ablehnen. Zwei gleichnamige Einträge sind erlaubt.
+  let into = null;
+  const twin = !noteRO && (!n || title.toLowerCase() !== n.title.toLowerCase()) ? dupName(title, id) : null;
+  if (twin) {
+    // Ein weiteres Datum passt, wenn beide gleicher Art sind und hier keine eigene Wiederholung dranhängt
+    const add = !n && fd.get('date') && !readRecur(fd) && newType === typeOf(twin) && newType !== 'special' && (!twin.shared || twin.shared.edit);
+    const c = await confirmDialog({
+      title: T('„{n}“ gibt es schon', { n: twin.title }),
+      text: add ? T('Soll der {d} als weiteres Datum dazukommen, oder möchtest du einen eigenen Eintrag mit demselben Namen?', { d: fmtShort(fd.get('date')) }) : 'Möchtest du trotzdem einen Eintrag mit demselben Namen?',
+      ok: add ? 'Als weiteres Datum' : n ? 'Trotzdem umbenennen' : 'Trotzdem anlegen', extra: add ? 'Eigener Eintrag' : '', danger: false,
+    });
+    if (!NP) return;
+    if (!c) return n ? fail(T('Es gibt schon einen Eintrag „{n}“. Wähle einen anderen Namen.', { n: title }), '[name=title]') : undefined;
+    if (add && c === true) {
+      into = noteById(twin.id);
+      const sp = readSpan(fd), t = firstDay ? validTime({ from, to }) : null, clash = into && clashOf(into.id, sp.date, sp.end, t);
+      if (clash) return fail(clashText(clash, into.id, sp.date, sp.end, t), '[name=date]');
+    }
+  }
   if (!n) {
     if (NP.pendingLoc && !fd.get('date')) return fail('Der Ort gehört zu einem Termin: Trag unter „Erstes Datum“ ein Datum ein.', '[name=date]');
     if (NP.pendingShare && !fd.get('date') && !readRecur(fd) && newType !== 'note') return fail('Zum Teilen braucht der Eintrag ein Datum oder eine Wiederholung.', '[name=date]');
@@ -3288,14 +3422,16 @@ async function saveNotePageNow(f) {
       if (rr && !validTime(rr.time) && firstDay && validTime({ from, to })) rr.time = validTime({ from, to });
       // Beginn und Ende an verschiedenen Tagen (Nachtschicht): alle Termine beginnen zur gleichen Zeit, enden am nächsten Tag
       if (rr && !validTime(rr.time) && newRt) rr.time = validTime({ from: newRt.from, to: null, over: dayDiff(readSpan(fd).end || fd.get('date'), fd.get('date')) === 1 ? newRt.to : null });
-      n = await createNote(title, fd.get('color'), rr, fd.get('pause') === 'on', newType);
+      n = into || await createNote(title, fd.get('color'), rr, fd.get('pause') === 'on', newType);
     }
     const tx = newType === 'note' || tpl ? String(fd.get('ntext') || '').slice(0, DETAILS_MAX) : '';
-    if (tx.trim()) n.text = tx;
-    if (tpl && tplById(tpl)) n.tpl = tpl;
-    if (newType === 'event' && validLink(lk)) n.link = validLink(lk);
-    if (typeof whoApply === 'function' && newType !== 'note') whoApply(n, fd);
-    if (tx.trim() || n.tpl || n.link || n.who) await DB.put('notes', n);
+    // Als weiteres Datum: Was der vorhandene Eintrag schon hat, bleibt
+    if (tx.trim() && !(into && n.text)) n.text = tx;
+    if (!into && tpl && tplById(tpl)) n.tpl = tpl;
+    if (newType === 'event' && validLink(lk) && !(into && n.link)) n.link = validLink(lk);
+    if (typeof whoApply === 'function' && newType !== 'note' && !into) whoApply(n, fd);
+    if (into) n.updatedAt = Date.now();
+    if (into || tx.trim() || n.tpl || n.link || n.who) await DB.put('notes', n);
     if (fd.get('date') && newType !== 'special') {
       const sp = readSpan(fd);
       const st = newType === 'note' || (newType === 'task' && sp.date < todayIso()) ? fd.get('status') || 'planned' : sp.date < todayIso() ? 'done' : 'planned';
@@ -3309,14 +3445,16 @@ async function saveNotePageNow(f) {
     const open = { noteId: n.id, entryId: first?.id || null };
     await closeNotePage({ ask: false });
     refreshAll();
-    toastAct(T('{t} „{n}“ angelegt', { t: T(TYPE_NAME[newType]), n: n.title }), 'Öffnen', () => openNotePage(open));
+    const day = first?.date || (n.recur && nextOccNote(n, iso(addDays(parse(n.recur.start), -1))));
+    const said = into ? T('„{n}“ auch am {d} eingetragen', { n: n.title, d: fmtShort(day) }) : T('{t} „{n}“ angelegt', { t: T(TYPE_NAME[newType]), n: n.title });
+    if (!hiddenToast(n, day, said)) toastAct(said, 'Öffnen', () => openNotePage(open));
     if (pendingShare && typeof shareDialog === 'function') shareDialog(n.recur ? `n|${n.id}` : first?.id || `n|${n.id}`);
     return;
   }
   const snap = JSON.parse(NP.snap || '[]');
   const was = k => snap.filter(([a]) => a === k).map(([, v]) => v).join('|');
   const now = k => fd.getAll(k).join('|');
-  const noteKeys = ['ntype', 'born', 'sdate', 'ntext', 'nlink', 'title', 'color', 'pause', 'freq', 'interval', 'rday', 'rstart', 'runtil', 'rfrom', 'rto'];
+  const noteKeys = ['ntype', 'born', 'sdate', 'ntext', 'nlink', 'title', 'color', 'pause', 'freq', 'interval', 'rday', 'rmon', 'rstart', 'runtil', 'rcount', 'rfrom', 'rto'];
   const noteChanged = !noteRO && noteKeys.some(k => was(k) !== now(k));
   const timeChanged = hasTime && (was('efrom') !== from || was('eto') !== to);
   const newDate = fd.get('edate') || '';
@@ -4205,7 +4343,7 @@ function icsRRule(r, timed = false) {
   const st = parse(r.anchor || r.start), md = st.getDate();
   const mday = md > 28 ? `BYMONTHDAY=${Array.from({ length: md - 27 }, (_, i) => 28 + i).join(',')};BYSETPOS=-1` : `BYMONTHDAY=${md}`;
   if (r.freq === 'weekly') p.push(`BYDAY=${[...r.days].sort().map(i => ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'][i]).join(',')}`, 'WKST=MO');
-  if (r.freq === 'monthly') p.push(mday);
+  if (r.freq === 'monthly') p.push(r.mon === 'last' ? 'BYMONTHDAY=-1' : r.mon ? `BYDAY=${r.mon === 'nth' && md <= 28 ? Math.ceil(md / 7) : -1}${['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'][wdIdx(st)]}` : mday);
   if (r.freq === 'yearly') p.push(`BYMONTH=${st.getMonth() + 1}`, mday);
   // Ganztägig: reines Datum; mit Uhrzeit: Ende des letzten Tages in UTC (so verlangt es das Format)
   if (r.until) p.push(`UNTIL=${timed ? new Date(parse(r.until).getFullYear(), parse(r.until).getMonth(), parse(r.until).getDate(), 23, 59, 59).toISOString().replace(/[-:]|\.\d+/g, '') : icsDay(r.until)}`);
@@ -4402,7 +4540,8 @@ function validRecur(r) {
   const isDate = x => /^\d{4}-\d{2}-\d{2}$/.test(x);
   if (!r || !['daily', 'weekly', 'monthly', 'yearly'].includes(r.freq) || !isDate(r.start)) return null;
   return {
-    freq: r.freq, interval: Math.min(4, Math.max(1, Number(r.interval) || 1)),
+    freq: r.freq, interval: readInterval(r.interval),
+    ...(r.freq === 'monthly' && MON_KINDS.includes(r.mon) ? { mon: r.mon } : {}),
     days: Array.isArray(r.days) ? r.days.map(Number).filter(d => d >= 0 && d <= 6) : [],
     start: r.start, anchor: isDate(r.anchor) ? r.anchor : r.start, until: isDate(r.until) ? r.until : null,
     skips: Array.isArray(r.skips) ? r.skips.filter(isDate) : [],
@@ -4685,8 +4824,18 @@ function icsRule(rrule, ev) {
   // „Am 31., in kurzen Monaten am letzten Tag“: so schreibt der eigene Export Tage über 28 (BYMONTHDAY=28,…,31;BYSETPOS=-1)
   const md = String(r.BYMONTHDAY || '').split(',').map(Number);
   const lastDay = r.BYSETPOS === '-1' && (freq === 'monthly' || freq === 'yearly') && md.length > 1 && md.every((x, i) => x === 28 + i) ? md[md.length - 1] : 0;
+  // „Jeden 2. Dienstag“ (BYDAY=2TU oder BYDAY=TU;BYSETPOS=2), „letzter Freitag“ und „letzter Tag im Monat“
+  const wdm = freq === 'monthly' && !r.BYMONTHDAY && !r.BYMONTH && /^([+-]?\d)?(MO|TU|WE|TH|FR|SA|SU)$/.exec(r.BYDAY || '');
+  const pos = wdm && (wdm[1] && !r.BYSETPOS ? Number(wdm[1]) : !wdm[1] && r.BYSETPOS ? Number(r.BYSETPOS) : 0);
+  const mon = freq !== 'monthly' ? null : pos ? (pos === -1 ? 'lastwd' : pos >= 1 && pos <= 4 ? 'nth' : null) : r.BYMONTHDAY === '-1' && !r.BYDAY && !r.BYSETPOS && !r.BYMONTH ? 'last' : null;
+  if (mon) {
+    const st = parse(start), rule = { freq, interval, days: [], start, anchor: start, mon, until: icsUntil(r, ev), skips: [] };
+    if (!(Number.isInteger(interval) && interval >= 1 && interval <= MAX_INTERVAL) || shift || r.BYYEARDAY || r.BYWEEKNO || (pos && ICS_WD[wdm[2]] !== wdIdx(st)) || (pos > 0 && Math.ceil(st.getDate() / 7) !== pos) || !occursRaw({ ...rule, until: null }, start)) return null;
+    if (r.COUNT) icsCountUntil(rule, d => occursRaw(rule, d), Number(r.COUNT));
+    return rule;
+  }
   const sameMonth = r.BYMONTH && freq === 'yearly' && Number(r.BYMONTH) === Number(start.slice(5, 7));
-  if (!freq || !(interval >= 1 && interval <= 4) || (r.BYSETPOS && !lastDay) || (r.BYMONTH && !sameMonth) || r.BYYEARDAY || r.BYWEEKNO) return null;
+  if (!freq || !(Number.isInteger(interval) && interval >= 1 && interval <= MAX_INTERVAL) || (r.BYSETPOS && !lastDay) || (r.BYMONTH && !sameMonth) || r.BYYEARDAY || r.BYWEEKNO) return null;
   let days = [];
   if (r.BYDAY) {
     const codes = r.BYDAY.split(',');
@@ -6312,10 +6461,17 @@ const WG_PX = 44;
 const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
 const fromMin = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
+// Abend bis in die Nacht (Party 20:00 bis 2:00, auch als Serie): im Raster zwei Blöcke statt eines Balkens oben
+function nightOf(e) {
+  const rt = rtimeOf(e), t = timeOf(e);
+  if (rt?.to && dayDiff(e.end, e.date) === 1 && rt.to < rt.from) return { from: rt.from, to: rt.to };
+  return t?.over ? { from: t.from, to: t.over } : null;
+}
 // Termine mit Uhrzeit nebeneinander, wenn sie sich überschneiden (wie bei Apple und Google)
 function wgLayout(list) {
-  const items = list.map(e => {
-    const t = timeOf(e), s = toMin(t.from);
+  const items = list.map(({ e, part }) => {
+    const t = timeOf(e), night = nightOf(e), s = part === 2 ? 0 : toMin((night || t).from);
+    if (part) return { e, part, s, en: part === 1 ? 1440 : Math.max(toMin(night.to), 20) };
     return { e, s, en: Math.min(1440, t.to ? Math.max(toMin(t.to), s + 20) : s + 60) };
   }).sort((a, b) => a.s - b.s || b.en - a.en);
   let cluster = [], ends = [], clEnd = -1;
@@ -6335,7 +6491,7 @@ function wgLayout(list) {
 
 function weekGridHTML(days, byDate, label) {
   const today = todayIso();
-  const wl = rangeLanes(days);
+  const wl = rangeLanes(days, nightOf);
   const wLanes = wl.ranges.reduce((m, r) => Math.max(m, wl.lane.get(r.id) + 1), 0);
   const now = new Date(), nowMin = now.getHours() * 60 + now.getMinutes();
   const head = days.map(d => {
@@ -6353,10 +6509,12 @@ function weekGridHTML(days, byDate, label) {
     return `<div class="wg-allc${ds === calSel() ? ' sel' : ''}" data-action="cal-sel" data-date="${ds}"><span class="chips">${bars}${calHols(ds).map(holChip).join('')}${untimed.map(e => chip(e)).join('')}</span></div>`;
   }).join('');
   const cols = days.map(d => {
-    const ds = iso(d), list = (byDate.get(ds) || []).filter(e => !isRange(e) && timeOf(e));
-    const evs = wgLayout(list).map(({ e, s, en, lane, n: k }) => {
-      const n = noteById(e.noteId), t = timeOf(e), h = (en - s) * WG_PX / 60;
-      return `<button class="wg-ev ${statusClass(e)}${e.virtual ? ' rep' : ''}${h < 34 ? ' short' : ''}" data-action="ag-edit" data-id="${e.id}" data-eid="${e.id}" style="--c:${colorOf(n.color)};top:${s * WG_PX / 60}px;height:${Math.max(18, h - 2)}px;left:calc(${lane} * 100% / ${k});width:calc(100% / ${k} - 3px)" aria-label="${esc(n.title)}, ${esc(fmtTime(t))}${e.loc?.name ? esc(', ' + T('Ort: {n}', { n: e.loc.name })) : ''}"><b>${esc(n.title)}</b><small>${esc(fmtTime(t))}</small>${e.loc?.name ? `<small class="wg-loc">${esc(e.loc.name)}</small>` : ''}</button>`;
+    const ds = iso(d), prev = iso(addDays(d, -1));
+    const list = (byDate.get(ds) || []).filter(e => e.date === ds && (nightOf(e) || (!isRange(e) && timeOf(e)))).map(e => ({ e, part: nightOf(e) ? 1 : 0 }))
+      .concat((byDate.get(prev) || entriesForDay(prev).filter(calShows)).filter(e => e.date === prev && nightOf(e) && nightOf(e).to !== '00:00').map(e => ({ e, part: 2 })));
+    const evs = wgLayout(list).map(({ e, part, s, en, lane, n: k }) => {
+      const n = noteById(e.noteId), nt = nightOf(e), t = nt ? { from: nt.from, to: null, over: nt.to } : timeOf(e), h = (en - s) * WG_PX / 60;
+      return `<button class="wg-ev ${statusClass(e)}${e.virtual ? ' rep' : ''}${h < 34 ? ' short' : ''}${part ? ` night-${part}` : ''}" data-action="ag-edit" data-id="${e.id}" data-eid="${e.id}" style="--c:${colorOf(n.color)};top:${s * WG_PX / 60}px;height:${Math.max(18, h - 2)}px;left:calc(${lane} * 100% / ${k});width:calc(100% / ${k} - 3px)" aria-label="${esc(n.title)}, ${esc(fmtTime(t))}${e.loc?.name ? esc(', ' + T('Ort: {n}', { n: e.loc.name })) : ''}"><b>${esc(n.title)}</b><small>${esc(fmtTime(t))}</small>${e.loc?.name ? `<small class="wg-loc">${esc(e.loc.name)}</small>` : ''}</button>`;
     }).join('');
     return `<div class="wg-col${ds === today ? ' today' : ''}${ds === calSel() ? ' sel' : ''}" data-action="cal-sel" data-date="${ds}">${ds === today ? `<i class="wg-now" style="top:${nowMin * WG_PX / 60}px" aria-hidden="true"></i>` : ''}${evs}</div>`;
   }).join('');
@@ -6372,7 +6530,7 @@ function wgInit() {
   const sc = $('#wg-scroll');
   if (!sc) return;
   if (S.wgTop == null) {
-    const first = Math.min(...[...sc.querySelectorAll('.wg-ev')].map(x => parseFloat(x.style.top)), 7 * WG_PX);
+    const first = Math.min(...[...sc.querySelectorAll('.wg-ev:not(.night-2)')].map(x => parseFloat(x.style.top)), 7 * WG_PX);
     S.wgTop = Math.max(0, first - WG_PX / 2);
   }
   sc.scrollTop = S.wgTop;
@@ -6462,7 +6620,7 @@ document.addEventListener('pointerdown', e => {
   if (e.pointerType !== 'mouse' || e.button !== 0 || S.screen !== 'app' || S.view !== 'calendar' || !WIDE.matches) return;
   const c = e.target.closest('#cal-body [data-eid]');
   const from = c?.closest('[data-date]')?.dataset.date;
-  if (!c || !from || !canDrag(c.dataset.eid)) return;
+  if (!c || !from || c.classList.contains('night-2') || !canDrag(c.dataset.eid)) return;
   const r = c.getBoundingClientRect();
   dnd = { id: c.dataset.eid, from, el: c, x: e.clientX, y: e.clientY, ox: e.clientX - r.left, oy: e.clientY - r.top, w: r.width, h: r.height, on: false, to: null, time: undefined };
 });
@@ -6490,9 +6648,9 @@ document.addEventListener('pointermove', e => {
     const t0 = timeOf(dnd.id.startsWith('v|') ? virtualFor(noteById(dnd.id.split('|')[1]), dnd.id.split('|')[2]) || {} : S.entries.find(x => x.id === dnd.id) || {});
     if (t0) {
       const top = e.clientY - dnd.oy - tgt.getBoundingClientRect().top;
-      const dur = t0.to ? toMin(t0.to) - toMin(t0.from) : 0;
-      const s = Math.max(0, Math.min(1440 - Math.max(dur, 15), Math.round(top / WG_PX * 4) * 15));
-      dnd.time = { from: fromMin(s), to: t0.to ? fromMin(Math.min(1439, s + dur)) : null };
+      const dur = t0.to ? toMin(t0.to) - toMin(t0.from) : t0.over ? 1440 - toMin(t0.from) + toMin(t0.over) : 0;
+      const s = Math.max(0, Math.min(1440 - Math.max(t0.over ? 0 : dur, 15), Math.round(top / WG_PX * 4) * 15));
+      dnd.time = t0.over ? (s + dur >= 1440 ? { from: fromMin(s), to: null, over: fromMin(s + dur - 1440) } : { from: fromMin(s), to: fromMin(s + dur) }) : { from: fromMin(s), to: t0.to ? fromMin(Math.min(1439, s + dur)) : null };
       const sm = dnd.ghost.querySelector('small');
       if (sm) sm.textContent = fmtTime(dnd.time);
     }
@@ -7852,7 +8010,7 @@ const submits = {
     if (e?.end) { S.addEnd = null; S.addStart = null; }
     if (e && !e.end) S.addTime = null;
     if (e && $('#day-new-title')) $('#day-new-title').value = '';
-    if (e) { refreshAll(); toast(T(isNew ? '„{n}“ eingetragen und unter Notizen angelegt' : '„{n}“ eingetragen', { n: n.title })); }
+    if (e) { refreshAll(); if (!hiddenToast(n, e.date, T('„{n}“ eingetragen', { n: n.title }))) toast(T(isNew ? '„{n}“ eingetragen und unter Notizen angelegt' : '„{n}“ eingetragen', { n: n.title })); }
     $('#day-new-title')?.focus();
   }),
 };
@@ -8002,12 +8160,12 @@ function freqLabels(f) {
   const sel = f?.querySelector('[name=freq]');
   if (!sel || !isDay(d)) return;
   const o = v => sel.querySelector(`option[value=${v}]`);
-  if (o('monthly')) o('monthly').textContent = T('Jeden Monat am {d}.', { d: Number(d.slice(8)) });
   if (o('yearly')) o('yearly').textContent = T('Jedes Jahr am {d}', { d: fmt(d, { day: 'numeric', month: 'short' }) });
   if (o('weekly')) o('weekly').textContent = T('Jede Woche am {d}', { d: fmt(d, { weekday: 'long' }) });
   // Neuer Eintrag: der markierte Wochentag folgt dem Datum, solange niemand selbst Tage gewählt hat
   const box = f.querySelector('.r-weekly');
   if (!f.dataset.id && box && !box.dataset.touched) for (const c of box.querySelectorAll('[name=rday]')) c.checked = Number(c.value) === wdIdx(parse(d));
+  recurSync(f.querySelector('.recur'), '');
 }
 document.addEventListener('change', e => {
   if (e.target.form?.id !== 'np-form') return;
