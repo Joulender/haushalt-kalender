@@ -653,6 +653,7 @@ async function subFetch(url) {
     size: T('Der Kalender ist zu groß (höchstens 3 MB).'),
     notics: T('Unter diesem Link steht kein Kalender (.ics).'),
     timeout: T('Der Kalender-Server antwortet nicht.'),
+    rate: T('Zu viele Abrufe. Versuch es in 10 Minuten noch einmal.'),
   })[e] || T('Der Kalender ließ sich gerade nicht laden.'));
 }
 // Kalender → gewünschte Notizen und Einträge (alles mit fester ID)

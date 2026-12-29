@@ -42,13 +42,27 @@ export function privateIp(ip: string): boolean {
     return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254)
       || (a === 172 && b >= 16 && b < 32) || (a === 192 && (b === 168 || (b === 0 && c === 0))) || (a === 198 && (b === 18 || b === 19));
   }
-  return s === '::' || s === '::1' || /^f[cd]/.test(s) || /^fe[89ab]/.test(s) || s.startsWith('::ffff:') || s.startsWith('64:ff9b:');
+  // Alles mit :: am Anfang (auch ::1, ::7f00:1, ::ffff:…), lokale Bereiche und Tunnel, hinter denen eine IPv4-Adresse stecken kann (6to4, Teredo, NAT64)
+  return s.startsWith('::') || /^f[cd]/.test(s) || /^fe[89a-f]/.test(s) || s.startsWith('64:ff9b:') || s.startsWith('2002:') || /^2001:(0{0,4}):/.test(s);
 }
 async function pointsInside(host: string): Promise<boolean> {
   const D = (globalThis as any).Deno;
   if (typeof D?.resolveDns !== 'function') return false;
-  const ask = (type: string) => Promise.race([D.resolveDns(host, type), new Promise((_, no) => setTimeout(() => no(new Error('dns')), 3000))]).catch(() => []) as Promise<string[]>;
-  return (await Promise.all([ask('A'), ask('AAAA')])).flat().some(privateIp);
+  // Antwortet der Namensdienst nicht rechtzeitig, lässt sich nichts prüfen: dann lieber nicht abrufen
+  let late = false;
+  const ask = (type: string) => Promise.race([D.resolveDns(host, type).catch(() => []), new Promise(r => setTimeout(() => { late = true; r([]); }, 3000))]) as Promise<string[]>;
+  const ips = (await Promise.all([ask('A'), ask('AAAA')])).flat();
+  return ips.some(privateIp) || (late && !ips.length);
+}
+
+// Höchstens 60 Abrufe in 10 Minuten je Konto (je laufender Instanz gezählt, gespeichert wird nichts)
+const hits = new Map<string, number[]>();
+export function tooMany(id: string, now = Date.now()): boolean {
+  const list = (hits.get(id) || []).filter(t => now - t < 600000);
+  if (hits.size > 1000) hits.clear();
+  list.push(now);
+  hits.set(id, list.slice(-61));
+  return list.length > 60;
 }
 
 async function readCapped(res: Response): Promise<string | null> {
@@ -79,6 +93,9 @@ export async function handle(req: Request): Promise<Response> {
   if (!/^Bearer\s+\S+/.test(auth)) return json({ error: 'auth' }, 401);
   const who = await fetch(`${env('SUPABASE_URL')}/auth/v1/user`, { headers: { apikey: env('SUPABASE_ANON_KEY'), Authorization: auth } }).catch(() => null);
   if (!who?.ok) return json({ error: 'auth' }, 401);
+  const uid = (await who.json().catch(() => null))?.id;
+  if (!uid) return json({ error: 'auth' }, 401);
+  if (tooMany(uid)) return json({ error: 'rate' }, 429);
   let body: any;
   try { body = await req.json(); } catch { return json({ error: 'url' }, 400); }
   let u = safeUrl(body?.url);
