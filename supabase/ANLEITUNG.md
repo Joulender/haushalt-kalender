@@ -61,6 +61,8 @@ Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: *
 | `supabase/migrations/2026-12-15d_indizes_und_rechte.sql` | 9 fehlende Indizes (schneller bei vielen Gruppen und Einträgen) und `g_files_gone` nur noch für Gruppenmitglieder. **Nach** der Gruppen-E2E-Datei einspielen. |
 | `supabase/migrations/2026-12-15e_geraete.sql` | Übersicht „Angemeldete Geräte“ mit Abmelden einzelner Geräte (ab hk-v72). Nach den Dateien darüber einspielen. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
 | `supabase/migrations/2026-12-27_sicherheit.sql` | Sicherheit (ab hk-v74): Abgemeldete Geräte verlieren den Zugriff sofort, Push nur an bekannte Dienste, Sperren gilt für Gruppen-Einladungen, Obergrenzen, Speicher pro Person. Nach allen Dateien darüber einspielen, danach die Funktionen `push` und `ics` neu bereitstellen (beide `--no-verify-jwt`). Ältere App-Versionen laufen damit weiter. |
+| `supabase/migrations/2026-12-29_sicherheit_gruppen.sql` | Sicherheit für Gruppen (ab hk-v78). |
+| `supabase/migrations/2026-12-29b_mcp.sql` | KI-Konnektor „Claude verbinden“ (ab hk-v80). Danach die Funktion `mcp` bereitstellen, siehe unten. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
 
 Reihenfolge: genau wie in der Tabelle (die Buchstaben b, c, d, e im Dateinamen).
 
@@ -94,6 +96,14 @@ Die Funktion antwortet Browsern nur noch, wenn die App von `https://joulender.gi
 ## Server-Funktion `ics`: Kalender-Abos
 
 Für „Kalender abonnieren“ (ab hk-v72) holt die Funktion `supabase/functions/ics` den Kalender-Link ab, weil die App selbst aus Sicherheitsgründen keine fremden Server abfragt. Bereitstellen wie `account` (**Edge Functions → Deploy new function**, Name `ics`, Inhalt von `index.ts`). Sie braucht keine eigenen Secrets (`ALLOWED_ORIGINS` gilt auch hier), speichert nichts und nimmt nur Anfragen angemeldeter Konten an: nur `https`, keine IP-Adressen oder internen Namen, höchstens 3 MB, 10 Sekunden, 3 Weiterleitungen.
+
+## Server-Funktion `mcp`: KI-Konnektor
+
+Für „Claude verbinden“ (ab hk-v80). Erst die Migration `2026-12-29b_mcp.sql` einspielen, dann `supabase functions deploy mcp --no-verify-jwt`. Sie braucht keine eigenen Secrets.
+
+- Claude kann nur eintragen (Werkzeug `add_entries`), nie lesen. Die Funktion verschlüsselt jeden Eintrag sofort mit dem öffentlichen Schlüssel der Verbindung; den privaten haben nur die Geräte des Kontos. Unverschlüsselt sieht ihn der Server nur für den Moment der Annahme, gespeichert oder mitgeschrieben wird er nicht.
+- Anmeldung: Zugangsschlüssel aus der App im Kopf `Authorization: Bearer hkc_…` (oder `x-api-key`). In der Datenbank liegt nur sein SHA-256-Wert.
+- Grenzen: 50 Einträge pro Aufruf, 200 am Tag, 300 nicht abgeholte.
 
 ## Echtzeit-Abgleich
 

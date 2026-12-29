@@ -71,3 +71,11 @@
   .hol-sel { min-height: 44px; }
   .menu-legal { padding: 13px 0; }
 }
+
+/* Claude verbinden */
+.mcp-steps { margin: 0 0 12px; padding-left: 22px; display: grid; gap: 14px; line-height: 1.45; }
+.mcp-copy { display: flex; gap: 8px; }
+.mcp-copy input { flex: 1; min-width: 0; font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+.mcp-copy .btn { flex: none; min-height: 44px; }
+.mcp-steps .field { margin: 8px 0 0; }
+.mcp-box .btn.wide { margin-top: 8px; }

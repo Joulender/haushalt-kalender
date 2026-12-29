@@ -316,6 +316,7 @@ Object.assign(actions, {
 // Einträge im Profilmenü (Reiter „Konto“, Abschnitt „Sicherung und Daten“)
 const extrasMenuHTML = () => `
         ${typeof hasAcct === 'function' && hasAcct() ? `<button class="mitem" data-action="subs"><span>${T('Kalender abonnieren')}<small class="msub">${T('Schul-, Müll- oder Arbeitskalender über einen Link, bleibt aktuell')}</small></span></button>` : ''}
+        ${typeof mcpMenuHTML === 'function' ? mcpMenuHTML() : ''}
         <button class="mitem" data-action="my-data"><span>${T('Alle meine Daten herunterladen')}<small class="msub">${T('Konto, Freunde, Gruppenbeiträge, Termine, Tagebuch und Fotos als ZIP')}</small></span></button>
         <button class="mitem" data-action="feedback"><span>${T('Problem melden')}<small class="msub">${T('Optional mit Fehlerprotokoll, ohne deine Inhalte')}</small></span></button>`;
 
