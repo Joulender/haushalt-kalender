@@ -1789,8 +1789,12 @@ async function saveDiaryText(ds, text) {
   const old = diaryRecord(ds);
   const rec = { ...old, text, updatedAt: Date.now(), ...(text !== old.text ? { textAt: Date.now() } : {}) };
   S.diary.set(ds, rec);
-  await DB.put('diary', rec);
   const ind = $('#saved-ind');
+  try { await DB.put('diary', rec); } catch (err) {
+    if (ind && S.selected === ds) ind.textContent = T('Nicht gespeichert');
+    toast(saveErrorText(err, T('Das Tagebuch')));
+    return;
+  }
   if (ind && S.selected === ds) ind.innerHTML = `${ICON.check}${T('Gespeichert')}`;
   renderView();
 }
@@ -3489,11 +3493,11 @@ const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')
 let pushT = null;
 function pushSoon(pid, list) {
   clearTimeout(pushT);
-  pushT = setTimeout(() => pushSync(pid, list).catch(e => { console.warn('Push', e); store.set(`hk.pushErrAt.${pid}`, Date.now()); }), 1500);
+  pushT = setTimeout(() => pushSync(pid, list).catch(e => { console.warn('Push', e); if (e?.status === 404) store.set(`hk.pushErrAt.${pid}`, Date.now()); }), 1500);
 }
 async function pushSync(pid, list) {
   if (!pushOn() || !notifyOk() || S.profile?.id !== pid) return;
-  // Server ohne Push (Migration fehlt) oder kein Netz: höchstens alle 6 Stunden erneut versuchen
+  // Server ohne Push (Migration fehlt): höchstens alle 6 Stunden erneut versuchen. Netzfehler sperren nicht.
   if (Date.now() - (store.get(`hk.pushErrAt.${pid}`, 0) || 0) < 6 * 3600e3) return;
   const reg = await navigator.serviceWorker.getRegistration();
   if (!reg?.pushManager) return;
@@ -4351,10 +4355,11 @@ async function importBackup(file) {
   const diary = (data.diary || []).filter(d => isDate(d.date)).map(d => ({ id: `${p.id}|${d.date}`, profileId: p.id, date: d.date, text: String(d.text || ''), ...(validLoc(d.loc) ? { loc: validLoc(d.loc) } : {}), mediaCount: 0, updatedAt: d.updatedAt || Date.now() }));
   const diaryMap = new Map(diary.map(d => [d.date, d]));
   const media = [];
+  let unread = 0;
   for (const m of data.media || []) {
     if (!isDate(m.date) || typeof m.data !== 'string' || !m.data.startsWith('data:')) continue;
     let blob;
-    try { blob = await (await fetch(m.data)).blob(); } catch { continue; }
+    try { blob = await (await fetch(m.data)).blob(); } catch { unread++; continue; }
     media.push({ id: uid(), profileId: p.id, date: m.date, type: m.type === 'audio' ? 'audio' : 'photo', blob, mime: blob.type, duration: m.duration || 0, createdAt: m.createdAt || Date.now() });
     if (!diaryMap.has(m.date)) { const d = { id: `${p.id}|${m.date}`, profileId: p.id, date: m.date, text: '', mediaCount: 0, updatedAt: Date.now() }; diary.push(d); diaryMap.set(m.date, d); }
     diaryMap.get(m.date).mediaCount++;
@@ -4384,7 +4389,7 @@ async function importBackup(file) {
   }
   await loadProfileData();
   render();
-  toast('Backup wiederhergestellt', async () => {
+  toast(T('Backup wiederhergestellt') + (unread ? '. ' + (unread === 1 ? T('Ein Foto oder Sprachmemo ließ sich nicht laden.') : T('{n} Fotos oder Sprachmemos ließen sich nicht laden.', { n: unread })) : ''), async () => {
     await DB.replaceProfileData(p.id, before);
     // Rückgängig als neue Änderung speichern, damit es auch auf dem anderen Gerät ankommt
     if (travelIn) {
@@ -6987,9 +6992,15 @@ async function saveDetails(id, text, field = 'details') {
   text = text.slice(0, DETAILS_MAX);
   const at = field === 'sdetails' ? 'sdetailsAt' : 'detailsAt';
   if ((e[field] || '') === text) return e;
+  const was = { [field]: e[field], [at]: e[at] };
   if (text.trim() || field === 'sdetails') e[field] = text; else delete e[field];
   e[at] = Date.now();
-  await DB.put('entries', e);
+  try { await DB.put('entries', e); } catch (err) {
+    for (const [k, v] of Object.entries(was)) if (v === undefined) delete e[k]; else e[k] = v;
+    toast(saveErrorText(err, T('Der Text')));
+    document.querySelectorAll('.dt-saved').forEach(x => { if (x.textContent) x.textContent = T('Nicht gespeichert'); });
+    throw err;
+  }
   return e;
 }
 

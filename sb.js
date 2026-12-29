@@ -440,11 +440,13 @@ async function e2eDialog() {
   const k = await e2eNew(String(fd.get('p1')));
   // Alles neu hochladen: das Dokument und alle Dateien, diesmal verschlüsselt (überschreibt die alten)
   patchAcct(pid, { e2e: k, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [] });
+  // Speicher des Browsers voll: Ohne gemerkten Schlüssel ginge alles unverschlüsselt hoch
+  if (acct(pid)?.e2e?.dk !== k.dk) { toast('Die Verschlüsselung ließ sich nicht einschalten: Der Speicher auf diesem Gerät ist voll.'); return; }
   toast('Wird verschlüsselt und abgeglichen …');
   // Gleich einen Wiederherstellungsschlüssel zum Ausdrucken anbieten (wird mit dem ersten Abgleich hochgeladen)
   const shown = rkMake();
   patchAcct(pid, { e2e: { ...acct(pid).e2e, rk: await rkWrap(k.dk, shown) } });
-  try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Verschlüsselung ist an'); }
+  try { await cloudSync(pid, { force: true }); const a = acct(pid); toast(a?.lastError ? T(a.lastError) : a?.mediaMiss ? T('Verschlüsselung ist an. Einige ältere Fotos oder Sprachmemos ließen sich nicht neu hochladen und liegen noch unverschlüsselt im Konto.') : 'Verschlüsselung ist an'); }
   catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen. Er wird später erneut versucht.'); }
   await rkShow(pid, shown);
 }
@@ -457,6 +459,9 @@ const mediaFullSaid = new Set(); // „Speicher voll“ nur einmal pro Sitzung m
 function serverDoc(profile, snap) {
   const doc = cloudDoc(profile, snap);
   doc.profile = { ...doc.profile, pin: null }; // die PIN bleibt auf dem Gerät
+  // Dateien, die sich hier nicht laden ließen, bleiben in der Liste: Sonst fände sie kein Gerät mehr
+  const have = new Set(doc.media.map(m => m.id));
+  doc.media.push(...(acct(profile.id)?.mediaLost || []).filter(m => !have.has(m.id) && !doc.deleted[m.id]));
   return doc;
 }
 
@@ -499,21 +504,26 @@ async function acctSync(pid, depth = 0) {
     const snap = await DB.snapshotProfile(pid);
     // 2b. Neue Fotos und Sprachmemos, jede Datei einmal
     const done = new Set(acct(pid).mediaDone || []);
+    // Zu große Dateien nicht bei jedem Abgleich erneut hochladen, aber weiter als „nur auf diesem Gerät“ zählen
+    const big = new Set(acct(pid).mediaBig || []);
+    let miss = 0;
     for (const m of snap.media) {
       if (done.has(m.id) || !m.blob || leaving.has(pid)) continue;
+      if (big.has(m.id)) { miss++; continue; }
       try { await sbMedia(pid, 'POST', m.id, m.blob); }
       catch (e) {
         if (e?.status !== 507 && e?.status !== 413) throw e;
         if (!mediaFullSaid.has(pid + e.status)) { mediaFullSaid.add(pid + e.status); if (pid === S.profile?.id) toast(e.message); }
-        if (e.status === 507) break;
-        // Zu groß: nicht bei jedem Abgleich erneut hochladen
-        done.add(m.id);
-        patchAcct(pid, { mediaDone: [...done] });
+        if (e.status === 507) { miss = snap.media.filter(x => x.blob && !done.has(x.id)).length; break; }
+        miss++;
+        big.add(m.id);
+        patchAcct(pid, { mediaBig: [...big] });
         continue;
       }
       done.add(m.id);
       patchAcct(pid, { mediaDone: [...done] });
     }
+    if ((acct(pid).mediaMiss || 0) !== miss) patchAcct(pid, { mediaMiss: miss });
     // 2c. Gelöschte erst nach 10 Minuten auch online entfernen (Zeit für „Rückgängig“)
     const t = tombs(pid), have = new Set(snap.media.map(m => m.id));
     for (const id of [...done]) {
@@ -550,6 +560,8 @@ async function acctSync(pid, depth = 0) {
   }
 }
 
+const mediaMissText = n => (n === 1 ? T('Ein Foto oder Sprachmemo passt nicht ins Konto und liegt nur auf diesem Gerät.') : T('{n} Fotos oder Sprachmemos passen nicht ins Konto und liegen nur auf diesem Gerät.', { n }));
+
 function acctStatusText(pid = S.profile?.id) {
   const a = acct(pid);
   if (!a) return '';
@@ -558,12 +570,13 @@ function acctStatusText(pid = S.profile?.id) {
   if (a.e2eNeed) return T('Verschlüsselt: Tippe hier und gib dein Verschlüsselungs-Passwort ein.');
   const when = a.lastSyncAt ? new Date(a.lastSyncAt).toLocaleString(LOC(), { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
   if (a.lastError) return `${T(a.lastError)}${when ? ' ' + T('Zuletzt abgeglichen am {w}.', { w: when }) : ''}`;
+  if (a.mediaMiss) return mediaMissText(a.mediaMiss);
   return when ? T('Alle Geräte abgeglichen, zuletzt am {w} Uhr.', { w: when }) : T('Erster Abgleich läuft …');
 }
 
 function updateAcctStatus() {
   const el = $('#acct-status');
-  if (el) { const a = acct(S.profile?.id); el.textContent = acctStatusText(); el.classList.toggle('err', !!(a?.lastError || a?.needLogin || a?.e2eNeed)); }
+  if (el) { const a = acct(S.profile?.id); el.textContent = acctStatusText(); el.classList.toggle('err', !!(a?.lastError || a?.needLogin || a?.e2eNeed || a?.mediaMiss)); }
   updateBell();
 }
 
@@ -796,6 +809,7 @@ async function acctLoginDialog() {
 
 // Lädt die Daten eines Kontos auf dieses Gerät und legt das Profil an
 async function acctBringHome(res, pin) {
+  let broken = 0;
   const tmp = `login-${res.uid}`;
   setAcct(tmp, { uid: res.uid, handle: res.handle, login: res.login || null, pinAt: res.pin_at || null, ...sessionOf(res.session) });
   toast('Daten werden geladen …');
@@ -822,12 +836,12 @@ async function acctBringHome(res, pin) {
     } else {
       const media = [];
       const list = doc?.media || [];
-      let broken = 0;
+      const lost = [];
       for (let i = 0; i < list.length; i++) {
         const m = list[i];
         toast(T('Fotos und Sprachmemos werden geladen: {i} von {n}', { i: i + 1, n: list.length }));
         const bytes = await sbMedia(tmp, 'GET', m.id);
-        if (!bytes) { broken++; continue; }
+        if (!bytes) { broken++; lost.push(m); continue; }
         media.push({ ...m, profileId: pid, blob: new Blob([bytes], { type: m.mime || (m.type === 'audio' ? 'audio/mp4' : 'image/jpeg') }) });
       }
       const counts = new Map();
@@ -849,9 +863,9 @@ async function acctBringHome(res, pin) {
         diary, media,
       });
       store.set(tombKey(pid), doc?.deleted || {});
+      setAcct(pid, { ...base, mediaLost: lost });
       const plain = doc ? await sha256Hex(textBytes(JSON.stringify(serverDoc(profile, await DB.snapshotProfile(pid))))) : null;
-      setAcct(pid, { ...base, rev: r?.rev || 0, lastHash: plain, mediaDone: media.map(m => m.id), lastSyncAt: Date.now() });
-      if (broken) toast(broken === 1 ? T('Ein Foto oder Sprachmemo ließ sich nicht laden.') : T('{n} Fotos oder Sprachmemos ließen sich nicht laden.', { n: broken }));
+      setAcct(pid, { ...base, rev: r?.rev || 0, lastHash: plain, mediaDone: media.map(m => m.id), mediaLost: lost, lastSyncAt: Date.now() });
     }
     store.del(acctKey(tmp));
     hideToast();
@@ -859,7 +873,7 @@ async function acctBringHome(res, pin) {
     // Die PIN wurde gerade eingegeben: nicht noch einmal abfragen
     const prof = S.profiles.find(p => p.id === pid);
     if (prof) await enterProfile(prof);
-    toast(T('Angemeldet als „{n}“', { n: S.profile?.name || res.handle }));
+    toast(T('Angemeldet als „{n}“', { n: S.profile?.name || res.handle }) + (broken ? '. ' + (broken === 1 ? T('Ein Foto oder Sprachmemo ließ sich nicht laden.') : T('{n} Fotos oder Sprachmemos ließen sich nicht laden.', { n: broken })) : ''));
     cloudSoon(500);
   } catch (err) {
     store.del(acctKey(tmp));
@@ -1034,10 +1048,19 @@ async function acctSignOut() {
   if (!a) return;
   let synced = false;
   try { synced = await cloudSync(pid, { force: true }) && !acct(pid)?.lastError; } catch { synced = false; }
+  // Was nur hier liegt, ausdrücklich nennen
+  let unsent = 0;
+  if (typeof gmLoad === 'function') {
+    const g = await gmLoad(pid).catch(() => null);
+    if (g) unsent = new Set([...g.queue.filter(o => o.type !== 'react').map(o => o.id), ...Object.values(g.posts).filter(x => x.failed).map(x => x.id)]).size;
+  }
+  const miss = acct(pid)?.mediaMiss || 0;
   const ok = await confirmDialog({
     title: T('„{n}“ von diesem Gerät abmelden?', { n: p.name }),
     text: T('Das Profil und seine Daten verschwinden von diesem Gerät. In deinem Konto bleibt alles erhalten. Mit {h} und deiner PIN meldest du dich wieder an.', { h: a.login || a.handle })
-      + (synced ? '' : ' ' + T('Achtung: Der letzte Abgleich hat nicht geklappt. Änderungen, die noch nicht im Konto sind, gehen verloren.')),
+      + (synced ? '' : ' ' + T('Achtung: Der letzte Abgleich hat nicht geklappt. Änderungen, die noch nicht im Konto sind, gehen verloren.'))
+      + (miss ? ' ' + mediaMissText(miss) + ' ' + T('Beim Abmelden geht das verloren. Mach vorher ein Backup.') : '')
+      + (unsent ? ' ' + (unsent === 1 ? T('Ein Beitrag oder eine Seite in „Gemeinsam“ ist noch nicht gesendet und geht verloren.') : T('{n} Beiträge oder Seiten in „Gemeinsam“ sind noch nicht gesendet und gehen verloren.', { n: unsent })) : ''),
     ok: 'Abmelden',
   });
   if (!ok) return;

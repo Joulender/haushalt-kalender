@@ -17,13 +17,14 @@ function gmDb() {
   if (!gmDbP) gmDbP = new Promise((res, rej) => {
     const r = indexedDB.open('hk-gemeinsam', 1);
     r.onupgradeneeded = () => { r.result.createObjectStore('state'); r.result.createObjectStore('blobs'); };
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
+    r.onsuccess = () => { r.result.onclose = () => { gmDbP = null; }; r.result.onversionchange = () => { r.result.close(); gmDbP = null; }; res(r.result); };
+    r.onerror = () => { gmDbP = null; rej(r.error); };
   });
   return gmDbP;
 }
 const gmTx = (name, mode, fn) => gmDb().then(db => new Promise((res, rej) => {
-  const t = db.transaction(name, mode);
+  let t;
+  try { t = db.transaction(name, mode); } catch (e) { gmDbP = null; throw e; }
   let out;
   const r = fn(t.objectStore(name));
   if (r) r.onsuccess = () => { out = r.result; };
@@ -63,7 +64,8 @@ const gmEmpty = () => ({ since: null, groups: {}, posts: {}, pages: {}, queue: [
 
 async function gmLoad(pid) {
   if (GM.pid === pid && GM.st) return GM.st;
-  const st = await gmGet('state', pid).catch(() => null);
+  // Ein Lesefehler ist nicht dasselbe wie „leer“: Sonst würde Ungesendetes überschrieben
+  const st = await gmGet('state', pid);
   GM.pid = pid;
   GM.st = { ...gmEmpty(), ...(st || {}) };
   GM.gid = null;
@@ -94,7 +96,7 @@ const GK = { pid: null, me: null, keys: {}, ok: null, okAt: 0 }; // keys[gid][ve
 
 async function gkLoad(pid) {
   if (GK.pid === pid) return GK;
-  const r = await gmGet('state', `gk:${pid}`).catch(() => null);
+  const r = await gmGet('state', `gk:${pid}`);
   Object.assign(GK, { pid, me: r?.me || null, keys: r?.keys || {}, ok: r?.ok ?? null, okAt: r?.okAt || 0 });
   return GK;
 }
@@ -361,7 +363,9 @@ async function gmSync(pid = S.profile?.id, { loud = false } = {}) {
     if (!gmOnline()) { GM.err = sbErrText(0); return false; }
     try {
       await gkLoad(pid);
-      let wait = await gmFlush(pid);
+      // Neue Fotos oder Sprachmemos erst senden, wenn klar ist, ob die Gruppe inzwischen verschlüsselt ist
+      const later = st.queue.some(o => o.type === 'post' && !gkOn(o.gid) && (o.media || []).some(m => !m.up));
+      let wait = later || await gmFlush(pid);
       // Löschungen, deren Rückgängig-Zeit abgelaufen ist, während die App zu war
       for (const [k, d] of Object.entries(st.dels)) if (Date.now() - d.at > 12000) await gmDoDel(pid, k);
       const known = Object.keys(st.init).filter(id => st.groups[id]?.status === 'accepted');
@@ -487,14 +491,18 @@ function gmQueue(op) {
   else q.push(op);
 }
 
+// Neuere Fassung desselben Beitrags oder derselben Seite, die während des Sendens dazukam
+const gmNewer = (st, op) => (op.type === 'react' ? null : st.queue.find(o => o !== op && o.type === op.type && o.id === op.id));
 const gmNetErr = e => e instanceof CloudError && (e.status === 0 || e.status === 401 || e.status === 429 || e.status >= 500);
 async function gmFlush(pid) {
   const st = GM.st;
   while (st.queue.length && GM.st === st) {
     const op = st.queue[0];
     try { await gmRun(pid, op); }
-    catch (e) { if (e.wait) return e.message; if (gmNetErr(e)) throw e; console.warn(e); gmFail(op); }
-    st.queue.shift();
+    catch (e) { if (e.wait) return e.message; if (gmNetErr(e)) throw e; console.warn(e); if (!gmNewer(st, op)) gmFail(op); }
+    // Wurde während des Sendens weitergeschrieben, steht an dieser Stelle schon die neuere Fassung: die bleibt
+    const i = st.queue.indexOf(op);
+    if (i >= 0) st.queue.splice(i, 1);
     await gmSave();
   }
 }
@@ -530,9 +538,11 @@ async function gmRun(pid, op) {
     for (const m of op.media) {
       if (m.up) continue;
       const path = gmPath(op.gid, m.id);
-      const blob = (await gmGet('blobs', path).catch(() => null))?.blob;
+      const blob = (await gmGet('blobs', path))?.blob;
+      // Nie still ohne Foto oder Sprachmemo senden: Der Beitrag bleibt als „Nicht gesendet“ stehen
+      if (!blob) throw new Error('Datei fehlt: ' + path);
       const up = blob && enc ? await gkSealBlob(op.gid, blob) : blob;
-      const r = blob && !full ? await sbRpc(pid, 'g_file_add', { p_group: op.gid, p_path: path, p_bytes: up.size }) : { error: 'gone' };
+      const r = !full ? await sbRpc(pid, 'g_file_add', { p_group: op.gid, p_path: path, p_bytes: up.size }) : { error: 'gone' };
       if (r?.error) { if (r.error === 'full') full = true; m.drop = true; continue; }
       await gmStorage(pid, 'POST', path, up);
       m.up = true;
@@ -541,13 +551,20 @@ async function gmRun(pid, op) {
     const media = op.media.filter(m => !m.drop).map(({ id, type, mime, duration, bytes }) => ({ id, type, mime, duration, bytes }));
     if (full) toast(T('Die Gruppe „{g}“ hat keinen Platz mehr. Der Beitrag wurde ohne einige Fotos oder Sprachmemos gesendet.', { g: gmGroup(op.gid)?.name || '' }));
     const r = await sbRpc(pid, 'g_post_put', { p_id: op.id, p_group: op.gid, p_day: op.day, p_text: enc ? await gkSeal(op.gid, op.text) : op.text, p_media: media });
-    if (r?.error === 'e2e') throw gkWait(op.gid, true);
-    if (r?.error) {
-      if (post) gmDropPost(post);
-      if (r.error !== 'gone') toast(T('Ein Beitrag in „{g}“ ließ sich nicht senden.', { g: gmGroup(op.gid)?.name || '' }));
-      return;
+    if (r?.error === 'e2e') {
+      // Die Gruppe ist inzwischen verschlüsselt: auch schon hochgeladene Dateien noch einmal, diesmal verschlüsselt
+      for (const m of op.media) m.up = false;
+      throw gkWait(op.gid, true);
     }
-    if (post) { post.pending = false; post.media = media; }
+    if (r?.error === 'gone') { if (post) gmDropPost(post); return; }
+    if (r?.error) {
+      // Text und Fotos behalten, der Beitrag steht als „Nicht gesendet“ da
+      toast(T('Ein Beitrag in „{g}“ ließ sich nicht senden.', { g: gmGroup(op.gid)?.name || '' }));
+      throw new Error(`g_post_put: ${r.error}`);
+    }
+    const newer = gmNewer(st, op);
+    if (newer) for (const m of newer.media) { if (op.media.some(x => x.id === m.id && x.up)) m.up = true; }
+    else if (post) { post.pending = false; post.media = media; }
     await gmFilesGone(pid, op.gid, r.gone);
     return;
   }
@@ -558,6 +575,7 @@ async function gmRun(pid, op) {
       const r = await sbRpc(pid, 'g_page_put', { p_id: op.id, p_group: op.gid, p_title: enc ? await gkSeal(op.gid, op.title) : op.title, p_text: enc ? await gkSeal(op.gid, op.text) : op.text, p_rev: op.base.rev });
       if (r?.error === 'e2e') throw gkWait(op.gid, true);
       if (r?.conflict) {
+        if (gmNewer(st, op)) return; // die neuere Fassung führt gleich selbst zusammen
         // Die Fassung vom Server kann verschlüsselt sein
         const rt = await gkOpen(op.gid, r.title), rx = await gkOpen(op.gid, r.text);
         if (rt === null || rx === null) throw gkWait(op.gid);
@@ -574,13 +592,16 @@ async function gmRun(pid, op) {
         continue;
       }
       if (r?.error) {
-        if (r.error === 'gone') { delete st.pages[op.id]; toast(T('Die Seite „{t}“ wurde inzwischen gelöscht.', { t: op.title })); }
-        return;
+        if (r.error === 'gone') { delete st.pages[op.id]; toast(T('Die Seite „{t}“ wurde inzwischen gelöscht.', { t: op.title })); return; }
+        throw new Error(`g_page_put: ${r.error}`);
       }
-      const pg = st.pages[op.id];
-      if (pg) Object.assign(pg, { rev: r.rev, pending: false, title: op.title, text: op.text });
+      const pg = st.pages[op.id], newer = gmNewer(st, op);
+      if (newer) { newer.base = { title: op.title, text: op.text, rev: r.rev }; if (pg) pg.rev = r.rev; }
+      else if (pg) Object.assign(pg, { rev: r.rev, pending: false, title: op.title, text: op.text });
       return;
     }
+    // Viermal war jemand schneller: Auftrag behalten, der nächste Abgleich versucht es wieder
+    throw new CloudError(T('Der Abgleich ist fehlgeschlagen. Er wird später erneut versucht.'), 0);
   }
 }
 
@@ -1440,6 +1461,11 @@ async function gmWrite(postId = null, day = null, ret = gmDpDay()) {
     else if (!text && !GMC.items.length) msg = 'Schreib etwas oder füge ein Foto oder Sprachmemo hinzu.';
     else if ((g.used || 0) + need > GM_MAX) msg = T('Dafür ist in der Gruppe nicht mehr genug Platz ({u} von {m} MB belegt). Lösche alte Fotos oder Sprachmemos.', { u: gmMB(g.used || 0), m: 200 });
     if (msg) { err.textContent = T(msg); return; }
+    if (form.dataset.busy) return;
+    form.dataset.busy = '1';
+    // Fotos und Sprachmemos zuerst sicher ablegen. Klappt das nicht, bleibt das Fenster mit allem offen.
+    try { for (const m of GMC.items) if (m.blob) await gmPut('blobs', gmPath(g.id, m.id), { blob: m.blob, pid: S.profile.id }); }
+    catch (e) { delete form.dataset.busy; err.textContent = saveErrorText(e, T('Der Beitrag')); return; }
     modalClose = null;
     closeModal();
     await gmSavePost(g, p, dday, text);
@@ -1516,7 +1542,6 @@ function gmRecStop(discard = false) {
 async function gmSavePost(g, old, day, text) {
   const pid = S.profile.id;
   const id = old?.id || uid();
-  for (const m of GMC.items) if (m.blob) await gmPut('blobs', gmPath(g.id, m.id), { blob: m.blob, pid }).catch(() => {});
   const media = GMC.items.map(({ id: mid, type, mime, duration, bytes }) => ({ id: mid, type, mime, duration, bytes }));
   const prev = GM.st.queue.find(o => o.type === 'post' && o.id === id);
   const opMedia = media.map(m => ({ ...m, up: !!(old?.media || []).some(x => x.id === m.id) && !(prev?.media || []).some(x => x.id === m.id && !x.up) }));

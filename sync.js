@@ -330,6 +330,29 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
       tplChanged = true;
     }
   }
+  // Medien: fehlende vom anderen Gerät herunterladen. Das kann dauern, deshalb vor der Momentaufnahme:
+  // Was währenddessen geändert oder gelöscht wird, darf der alte Stand nicht überschreiben
+  const haveMedia = new Set(await DB.keysByProfile('media', pid));
+  let mput = [];
+  const lost = [];
+  for (const m of remote.media || []) {
+    if (haveMedia.has(m.id) || deleted[m.id]) continue;
+    let bytes;
+    if (getMedia) bytes = await getMedia(m);
+    else {
+      bytes = await gh('GET', mediaPath(pid, m, pc.encrypted), { raw: true });
+      if (bytes && pc.encrypted) bytes = await decryptBytes(pc.key, bytes);
+    }
+    if (!bytes) { lost.push(m); continue; }
+    mput.push({ ...m, profileId: pid, blob: new Blob([bytes], { type: m.mime || '' }) });
+  }
+  if (getMedia) patchAcct(pid, { mediaLost: lost });
+  if (mput.length) {
+    const now = tombs(pid);
+    for (const id of Object.keys(deleted)) if (!now[id]) delete deleted[id];
+    Object.assign(deleted, now);
+    mput = mput.filter(m => !deleted[m.id]);
+  }
   const snap = await DB.snapshotProfile(pid);
   const changes = {};
   for (const st of ['notes', 'entries', 'diary']) {
@@ -391,20 +414,6 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
     ec.put = ec.put.filter(o => !dupes.has(o.id));
     ec.del = [...new Set([...ec.del, ...[...dupes].filter(id => snap.entries.some(o => o.id === id))])];
     changes.entries = ec;
-  }
-  // Medien: fehlende vom anderen Gerät herunterladen
-  const haveMedia = new Set(snap.media.map(m => m.id));
-  const mput = [];
-  for (const m of remote.media || []) {
-    if (haveMedia.has(m.id) || deleted[m.id]) continue;
-    let bytes;
-    if (getMedia) bytes = await getMedia(m);
-    else {
-      bytes = await gh('GET', mediaPath(pid, m, pc.encrypted), { raw: true });
-      if (bytes && pc.encrypted) bytes = await decryptBytes(pc.key, bytes);
-    }
-    if (!bytes) continue;
-    mput.push({ ...m, profileId: pid, blob: new Blob([bytes], { type: m.mime || '' }) });
   }
   const mdel = snap.media.filter(m => deleted[m.id]).map(m => m.id);
   if (mput.length || mdel.length) changes.media = { put: mput, del: mdel };
@@ -593,13 +602,17 @@ const STAMPED = ['notes', 'entries'];
   };
   DB.replaceProfileData = async (pid, data = {}) => {
     // Datei-Import oder Wiederherstellen: alles Alte gilt als gelöscht, das Neue nicht
-    if (pCloud(pid)?.enabled || acct(pid)) {
-      const old = await DB.snapshotProfile(pid);
+    const track = pCloud(pid)?.enabled || acct(pid);
+    const oldIds = [];
+    if (track) for (const st of ['notes', 'entries', 'diary', 'media']) oldIds.push(...await DB.keysByProfile(st, pid));
+    const r = await replaceProfileData(pid, data);
+    // Erst wenn das Ersetzen geklappt hat: Sonst würde ein abgebrochener Import beim nächsten Abgleich überall alles löschen
+    if (track) {
       const keep = new Set(Object.values(data).flat().map(o => o.id));
-      addTombs(pid, Object.values(old).flat().map(o => o.id).filter(id => !keep.has(id)));
+      addTombs(pid, oldIds.filter(id => !keep.has(id)));
       const t = tombs(pid); keep.forEach(id => delete t[id]); store.set(tombKey(pid), t);
     }
-    const r = await replaceProfileData(pid, data); cloudSoon(); return r;
+    cloudSoon(); return r;
   };
 }
 window.addEventListener('online', () => cloudSoon(1000));
