@@ -128,7 +128,7 @@ async function addEntries(link: any, hash: string, args: any) {
   if (r?.error === 'full') return text('Nichts eingetragen: Es warten zu viele Einträge auf die Abholung. Erst die App öffnen.', true);
   if (!r?.ok) return text('Nichts eingetragen: Der Server hat die Einträge abgelehnt.', true);
   const lines = items.map(it => `- ${it.date}${it.end ? ` bis ${it.end}` : ''}${it.from ? `, ${it.from}${it.to ? `–${it.to}` : ''} Uhr` : ''}: ${it.title}`);
-  return text(`${items.length === 1 ? '1 Eintrag ist' : `${items.length} Einträge sind`} unterwegs in den Kalender${link.name ? ` von „${link.name}“` : ''}. Sie erscheinen dort beim nächsten Abgleich, spätestens beim Öffnen der App.\n${lines.join('\n')}`);
+  return text(`${items.length === 1 ? '1 Eintrag ist' : `${items.length} Einträge sind`} unterwegs in den Kalender${link.name ? ` von „${link.name}“` : ''}. ${items.length === 1 ? 'Er erscheint' : 'Sie erscheinen'} dort beim nächsten Abgleich, spätestens beim Öffnen der App.\n${lines.join('\n')}`);
 }
 
 /* ---------- Protokoll ---------- */

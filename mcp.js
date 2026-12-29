@@ -99,7 +99,7 @@ function mcpDialogHTML(st, token) {
   const about = `<p class="m-text">${T('Claude kann damit Termine und Aufgaben in deinen Kalender eintragen, zum Beispiel Prüfungen. Lesen, ändern oder löschen kann Claude nichts.')}</p>`;
   if (token) return `<h2 class="m-title">${T('Claude verbinden')}</h2>
     <ol class="mcp-steps">
-      <li>${T('Öffne claude.ai im Browser: Einstellungen → Konnektoren → „Eigenen Konnektor hinzufügen“.')}</li>
+      <li>${T('Öffne claude.ai/customize/connectors im Browser und tippe auf „Hinzufügen“ → „Eigenen Konnektor hinzufügen“.')}</li>
       <li>${T('Füge diese Adresse ein:')}${mcpCopyRow('mcp-url', 'Adresse', mcpUrl())}</li>
       <li>${T('Wähle als Anmeldung „API-Schlüssel“ mit dem Kopf „Authorization“ und füge diesen Wert ein:')}${mcpCopyRow('mcp-key', 'Zugangsschlüssel', `Bearer ${token}`)}</li>
       <li>${T('Danach geht es auch in der Claude-App am Handy. Sag zum Beispiel: „Trag meine Klausur Marketing am 12. Februar um 10 Uhr ein.“')}</li>
@@ -180,7 +180,7 @@ if (typeof EN === 'object') Object.assign(EN, {
   'Verbunden: Claude kann Termine eintragen': 'Connected: Claude can add events',
   'Claude trägt Termine ein, sieht deinen Kalender aber nicht': 'Claude adds events but cannot see your calendar',
   'Claude kann damit Termine und Aufgaben in deinen Kalender eintragen, zum Beispiel Prüfungen. Lesen, ändern oder löschen kann Claude nichts.': 'This lets Claude add events and tasks to your calendar, such as exams. Claude cannot read, change or delete anything.',
-  'Öffne claude.ai im Browser: Einstellungen → Konnektoren → „Eigenen Konnektor hinzufügen“.': 'Open claude.ai in a browser: Settings → Connectors → “Add custom connector”.',
+  'Öffne claude.ai/customize/connectors im Browser und tippe auf „Hinzufügen“ → „Eigenen Konnektor hinzufügen“.': 'Open claude.ai/customize/connectors in a browser and tap “Add” → “Add custom connector”.',
   'Füge diese Adresse ein:': 'Paste this address:',
   'Adresse': 'Address',
   'Wähle als Anmeldung „API-Schlüssel“ mit dem Kopf „Authorization“ und füge diesen Wert ein:': 'Choose “API key” as the sign-in with the header “Authorization” and paste this value:',
