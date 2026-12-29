@@ -1221,7 +1221,7 @@ const SHARED_FIELDS = { entry: ['title', 'date', 'end', 'time', 'rtime', 'loc', 
 // Mitändern dürfen bei einem einzelnen Termin Datum, Uhrzeit und Ort; den Namen ändert nur, wem die Notiz gehört
 // „Wer ist dran?“ dürfen alle mit Bearbeiten-Recht ändern
 const EDIT_FIELDS = { entry: ['date', 'end', 'time', 'rtime', 'loc', 'details', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'text', 'who'] };
-// Übersprungene Tage einer Serie bleiben persönlich
+// Die Regel einer Serie reist ohne ihre übersprungenen Tage; was die einladende Person an einzelnen Tagen ändert, steht in „exc“
 const noSkips = r => (r ? (({ skips, ...rest }) => rest)(r) : null);
 // Unabhängig von der Reihenfolge der Felder: Die Datenbank liefert { to, from } statt { from, to }
 const canon = x => (Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).filter(k => x[k] !== undefined).sort().map(k => [k, canon(x[k])])) : x ?? null);
@@ -1383,6 +1383,107 @@ async function applyShare(pid, kind, t, data) {
   return nChanged || eChanged;
 }
 
+/* ---------- Einzelne Tage einer geteilten Serie ---------- */
+
+// Verschiebt die einladende Person einen einzelnen Termin oder lässt ihn ausfallen, gilt das auch bei den Eingeladenen.
+// data.exc: { [Tag der Serie]: { at, off } fällt aus | { at, on } wieder da | { at, e, date, … } eigener Termin }.
+// Pro Tag gewinnt die neuere Angabe (at). So nimmt ein zweites eigenes Gerät, das noch alt ist, nichts zurück.
+// Was Eingeladene an einzelnen Tagen ändern, bleibt bei ihnen.
+const EXC_MAX = 60;
+const dayBack = n => iso(addDays(parse(todayIso()), -n));
+function cleanExc(x) {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return {};
+  const out = {};
+  for (const [ds, v] of Object.entries(x).slice(0, EXC_MAX * 2)) {
+    if (!isDay(ds) || !v || typeof v !== 'object' || !Number.isFinite(v.at)) continue;
+    const id = typeof v.e === 'string' && /^[\w:-]{1,120}$/.test(v.e) ? { e: v.e } : {};
+    if (v.off) out[ds] = { at: v.at, off: 1, ...id };
+    else if (v.on) out[ds] = { at: v.at, on: 1, ...id };
+    else if (id.e && isDay(v.date)) {
+      const end = isDay(v.end) && v.end > v.date ? v.end : null, time = end ? null : validTime(v.time), rtime = rtimeOf({ date: v.date, end, rtime: v.rtime }), loc = validLoc(v.loc);
+      out[ds] = { at: v.at, ...id, date: v.date, ...(end ? { end } : {}), ...(time ? { time } : {}), ...(rtime ? { rtime } : {}), ...(loc ? { loc } : {}) };
+    }
+  }
+  return out;
+}
+
+// Die eigenen Angaben, zusammengeführt mit denen auf dem Server
+function ownExc(pid, n, entries, server) {
+  const min = dayBack(30), out = { ...cleanExc(server) }, dead = tombs(pid);
+  const es = entries.filter(e => e.noteId === n.id), byE = new Map(Object.entries(out).filter(([, x]) => x.e).map(([ds, x]) => [x.e, ds]));
+  const set = (ds, x) => { if (ds >= min && !(out[ds]?.at >= x.at)) out[ds] = x; };
+  const same = (a, b) => ['date', 'end', 'time', 'rtime', 'loc'].every(f => eq(a[f] ?? null, b[f] ?? null));
+  // Vor dieser Version verschoben: Woher der Termin kam, ist nicht bekannt. Dann lieber keinen Tag absagen.
+  const unsure = es.some(e => !e.movedFrom && e.occ && e.date >= todayIso() && !(ruleFor(n, e.date) && occursRaw(ruleFor(n, e.date), e.date)));
+  const from = new Set(es.map(e => e.movedFrom).filter(Boolean));
+  for (const [ds, at] of Object.entries(n.skipAt || {})) {
+    if (from.has(ds)) continue;
+    const r = ruleFor(n, ds), off = !!r?.skips?.includes(ds);
+    if (off && !unsure) set(ds, { at, off: 1 });
+    if (!off && out[ds]?.off) set(ds, { at, on: 1 });
+  }
+  for (const e of es) {
+    const r = ruleFor(n, e.date), known = byE.get(e.id);
+    const ds = e.movedFrom || (known && e.date === known) || (e.occ && r && occursRaw(r, e.date) && e.status === 'planned' && !eq(e.time || null, r.time || null)) ? e.movedFrom || e.date : null;
+    if (!ds) continue;
+    const x = { at: Math.max(e.dateAt || 0, e.timeAt || 0, e.locAt || 0, e.movedFrom ? n.skipAt?.[ds] || 0 : 0) || stamp(e), e: e.id, date: e.date, ...(e.end ? { end: e.end } : {}), ...(e.time ? { time: e.time } : {}), ...(rtimeOf(e) ? { rtime: rtimeOf(e) } : {}), ...(e.loc ? { loc: e.loc } : {}) };
+    const was = out[ds];
+    // Gelöscht und zurückgeholt: Das Zurückholen ist die neuere Angabe
+    if (was && (was.off || was.on)) x.at = Math.max(x.at, stamp(e));
+    if (was?.e !== e.id || !same(was, x)) set(ds, x);
+    // Die ganze Serie wurde verschoben: Der alte Tag gehört nicht mehr dazu
+    if (known && known !== ds) { set(known, { at: Math.max(stamp(e), (out[known]?.at || 0) + 1), on: 1 }); byE.set(e.id, ds); }
+  }
+  // Der eigene Termin wurde gelöscht: Der Tag fällt aus oder gilt wieder wie in der Serie
+  for (const [id, ds] of byE) if (dead[id] && !es.some(e => e.id === id)) set(ds, { at: dead[id], [ruleFor(n, ds)?.skips?.includes(ds) ? 'off' : 'on']: 1 });
+  // Bei Platzmangel zählen die spätesten Tage
+  const keys = Object.keys(out).sort();
+  return keys.length > EXC_MAX ? Object.fromEntries(keys.slice(-EXC_MAX).map(k => [k, out[k]])) : out;
+}
+
+// Bei Eingeladenen anwenden. Eine neuere eigene Wahl an dem Tag bleibt stehen.
+async function applyExc(pid, s, n, entries) {
+  const exc = cleanExc(s.data?.exc), es = entries.filter(e => e.noteId === n.id), dead = tombs(pid), today = todayIso();
+  let nCh = false, eCh = false;
+  const skip = (ds, on, at) => {
+    const r = ruleFor(n, ds);
+    if (!r || (n.skipAt?.[ds] || 0) > at || (r.skips || []).includes(ds) === on || (on && !occursRaw(r, ds))) return;
+    r.skips = on ? [...(r.skips || []), ds] : r.skips.filter(d => d !== ds);
+    n.skipAt = { ...(n.skipAt || {}), [ds]: at };
+    nCh = true;
+  };
+  const live = new Set(Object.values(exc).filter(x => x.date).map(x => x.e));
+  const drop = async e => { if (e.status === 'planned' && !e.end && !(e.details || '').trim()) { await DB.del('entries', e.id); eCh = true; } };
+  for (const [ds, x] of Object.entries(exc)) {
+    if (!x.date) {
+      skip(ds, !!x.off, x.at);
+      if (x.off && ds >= today) for (const e of es.filter(e => e.occ && !e.xs && e.date === ds && stamp(e) <= x.at)) await drop(e);
+      continue;
+    }
+    skip(ds, x.date !== ds, x.at);
+    const vals = { date: x.date, end: x.end, time: x.time, rtime: x.rtime, loc: x.loc };
+    // Hat der Termin hier schon eine eigene Notiz, bleibt es derselbe Eintrag
+    const cur = es.find(e => e.xs === x.e) || es.find(e => e.occ && !e.xs && e.date === ds && e.status === 'planned');
+    const id = `${s.id}:${pid}:x:${x.e}`;
+    if (!cur) {
+      if (dead[id] >= x.at) continue;
+      if (typeOf(n) === 'task' && x.date < today) continue; // ob sie erledigt wurde, weiß nur diese Person
+      const e = { id, profileId: pid, noteId: n.id, status: 'planned', occ: true, createdAt: Date.now(), xs: x.e, xat: x.at, ...(x.date !== ds ? { movedFrom: ds } : {}), ...Object.fromEntries(Object.entries(vals).filter(([, v]) => v)) };
+      await DB.put('entries', e);
+      eCh = true;
+    } else if ((cur.xat || 0) < x.at && cur.status === 'planned') {
+      for (const [f, v] of Object.entries(vals)) if (v) cur[f] = v; else delete cur[f];
+      if (x.date !== ds) cur.movedFrom = ds; else delete cur.movedFrom;
+      Object.assign(cur, { xs: x.e, xat: x.at, timeAt: Date.now(), locAt: Date.now() });
+      await DB.put('entries', cur);
+      eCh = true;
+    }
+  }
+  for (const e of es) if (e.xs && !live.has(e.xs) && (e.movedFrom || e.date) >= today) await drop(e);
+  if (nCh) await DB.put('notes', n);
+  return nCh || eCh;
+}
+
 async function makeCopy(pid, s) {
   const d = cleanShare(s.kind, s.data);
   if (s.kind === 'entry' && !d.date) return;
@@ -1440,7 +1541,7 @@ async function sharesSync(pid) {
       continue;
     }
     st[s.id] = { ...(st[s.id] || {}), ids: [t.note?.id, t.entry?.id].filter(Boolean) };
-    changed = (await syncOne(pid, s, t, st, true)) || changed;
+    changed = (await syncOne(pid, s, t, st, true, entries)) || changed;
     // Antworten der Eingeladenen für die Glocke
     for (const m of s.members || []) {
       if (!m.responded_at || !['accepted', 'declined', 'left'].includes(m.status)) continue;
@@ -1472,6 +1573,7 @@ async function sharesSync(pid) {
       st[s.id] = { rev: s.rev, base: s.data };
       changed = true;
       await reload();
+      if (s.kind === 'series') { const n = notes.find(x => x.shared?.id === s.id); if (n && await applyExc(pid, s, n, entries)) await reload(); }
       continue;
     }
     if (s.kind === 'entry' && !t.entry) {
@@ -1483,6 +1585,7 @@ async function sharesSync(pid) {
     const sh = { id: s.id, kind: s.kind, owner: s.owner_name || s.owner_handle, edit: !!s.can_edit, ...(s.kind === 'series' && typeof s.data?.text === 'string' ? { text: true } : {}) };
     if (!eq(t.note.shared, sh)) { t.note.shared = sh; await DB.put('notes', t.note); changed = true; }
     changed = (await syncOne(pid, s, t, st, false)) || changed;
+    if (s.kind === 'series') changed = (await applyExc(pid, s, t.note, entries)) || changed;
     if (changed) await reload();
   }
   // Ausgeladen: Die Einladung ist ganz verschwunden
@@ -1503,7 +1606,7 @@ async function sharesSync(pid) {
   }
 }
 
-async function syncOne(pid, s, t, st, owner) {
+async function syncOne(pid, s, t, st, owner, entries = []) {
   const local = shareData(s.kind, t);
   if (!local) return false;
   const prev = st[s.id];
@@ -1511,10 +1614,11 @@ async function syncOne(pid, s, t, st, owner) {
   let merged;
   if (!prev?.base) merged = owner && !(s.rev > 1) ? { ...s.data, ...local } : s.data; // schon geändert und dieses Gerät kennt den Stand nicht: der Server gilt
   else merged = merge3(s.kind, prev.base, local, s.data, fields);
+  if (owner && s.kind === 'series') { const x = ownExc(pid, t.note, entries, s.data?.exc); merged = { ...merged }; if (Object.keys(x).length) merged.exc = x; else delete merged.exc; }
   let changed = false;
   if (!eq(pick(merged, s.kind), pick(local, s.kind))) changed = await applyShare(pid, s.kind, t, merged);
   let rev = s.rev;
-  if (fields.length && !eq(pick(merged, s.kind), pick(s.data, s.kind))) {
+  if (fields.length && (!eq(pick(merged, s.kind), pick(s.data, s.kind)) || (owner && !eq(merged.exc, s.data?.exc)))) {
     const r = await sbRpc(pid, 'update_share', { p_id: s.id, p_data: merged, p_rev: s.rev });
     if (r?.conflict) return changed; // jemand anderes war schneller: in der nächsten Runde zusammenführen
     if (r?.rev) rev = r.rev;
@@ -1758,7 +1862,7 @@ function sharedInfo(sub) {
   openModal(`
     <h2 class="m-title">${T('Geteilter Termin')}</h2>
     <p class="m-text">${esc(subjectText(sub))}</p>
-    <p class="help">${T(sh.edit ? '{n} hat dich eingeladen. Du darfst den Termin mitändern. Abhaken, eigene Notizen, Fotos und Sprachmemos bleiben bei dir.' : '{n} hat dich eingeladen. Ändern kann nur {n}. Abhaken, eigene Notizen, Fotos und Sprachmemos bleiben bei dir.', { n: esc(sh.owner || '') })}</p>
+    <p class="help">${T(sh.edit ? '{n} hat dich eingeladen. Du darfst den Termin mitändern. Abhaken, eigene Notizen, Fotos und Sprachmemos bleiben bei dir.' : '{n} hat dich eingeladen. Ändern kann nur {n}. Abhaken, eigene Notizen, Fotos und Sprachmemos bleiben bei dir.', { n: esc(sh.owner || '') })}${sub.kind === 'series' && sh.edit ? ` ${T('Verschiebst du nur einen einzelnen Termin oder lässt ihn ausfallen, gilt das nur bei dir.')}` : ''}</p>
     <div class="m-actions">
       <button class="btn danger" data-action="share-leave" data-id="${esc(sub.note.id)}">${T('Austreten')}</button>
       <button class="btn primary" data-action="close-modal">${T('Fertig')}</button>

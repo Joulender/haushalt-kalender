@@ -188,3 +188,59 @@ test.describe('Gerät auf Englisch', () => {
     expect(errors).toEqual([]);
   });
 });
+
+test('Geteilte Serie: einzeln verschobene und ausgefallene Tage kommen an, ein altes Gerät nimmt nichts zurück', async ({ page }) => {
+  const errors = await start(page);
+  await fakeAccount(page);
+  const r = await page.evaluate(async () => {
+    const pid = S.profile.id, d = k => iso(addDays(new Date(), k)), out = {};
+    const rule = { freq: 'weekly', interval: 1, days: [(new Date().getDay() + 6) % 7], start: d(0), anchor: d(0), until: null, skips: [], time: { from: '18:00', to: null } };
+    const n = await createNote('Yoga', COLORS[0][0], rule, false, 'event');
+    n.share = { id: 's1', kind: 'series' };
+    await DB.put('notes', n);
+    const old = ownExc(pid, JSON.parse(JSON.stringify(n)), [], undefined); // Stand eines zweiten Geräts von vorher
+    await moveOccurrence(n.id, d(7), { date: d(8), time: { from: '20:00', to: null } });
+    setSkip(n, d(14), true);
+    await DB.put('notes', n);
+    const own = () => DB.byProfile('entries', pid).then(es => ownExc(pid, n, es, srv));
+    let srv;
+    srv = await own();
+    out.moved = [srv[d(7)].date === d(8), srv[d(7)].time.from, srv[d(14)].off];
+    out.old = Object.keys(old).length;
+    // Altes Gerät: kennt die Änderungen noch nicht und lässt sie stehen
+    out.stale = eq(ownExc(pid, { ...n, recur: rule, skipAt: undefined }, [], srv), srv);
+    // Bei der eingeladenen Person
+    const copy = { id: 'k1', profileId: pid, title: 'Yoga', color: COLORS[0][0], type: 'event', recur: { ...rule, skips: [] }, shared: { id: 's1', kind: 'series', owner: 'Pia' }, createdAt: Date.now() };
+    await DB.put('notes', copy);
+    const days = async () => { await loadProfileData(); return Array.from({ length: 22 }, (_, k) => d(k)).flatMap((ds, k) => entriesForDay(ds).filter(e => e.noteId === 'k1').map(e => `${k} ${timeOf(e).from}`)); };
+    const apply = async () => applyExc(pid, { id: 's1', data: { exc: srv } }, await DB.get('notes', 'k1'), await DB.byProfile('entries', pid));
+    await apply();
+    out.guest = await days();
+    out.again = await apply();
+    // Ausfall zurückgenommen, verschobener Termin gelöscht
+    await new Promise(r => setTimeout(r, 5));
+    setSkip(n, d(14), false);
+    await DB.del('entries', S.entries.find(e => e.noteId === n.id && e.movedFrom).id);
+    srv = await own();
+    await apply();
+    out.back = await days();
+    // Eigene spätere Wahl der eingeladenen Person bleibt
+    const c = await DB.get('notes', 'k1');
+    setSkip(c, d(14), true);
+    c.skipAt[d(14)] = Date.now() + 1000;
+    await DB.put('notes', c);
+    await apply();
+    out.mine = await days();
+    out.bad = Object.keys(cleanExc({ x: { at: 1, off: 1 }, [d(1)]: { at: 'a', off: 1 }, [d(2)]: { at: 1, e: '<b>', date: d(3) }, [d(3)]: null }));
+    return out;
+  });
+  expect(r.moved).toEqual([true, '20:00', 1]);
+  expect(r.old).toBe(0);
+  expect(r.stale).toBe(true);
+  expect(r.guest).toEqual(['0 18:00', '8 20:00', '21 18:00']);
+  expect(r.again).toBe(false);
+  expect(r.back).toEqual(['0 18:00', '14 18:00', '21 18:00']);
+  expect(r.mine).toEqual(['0 18:00', '21 18:00']);
+  expect(r.bad).toEqual([]);
+  expect(errors).toEqual([]);
+});

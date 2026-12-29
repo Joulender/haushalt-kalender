@@ -167,7 +167,7 @@ async function moveOccurrence(noteId, ds, { all = false, date = null, time } = {
     const e = await materialize(`v|${noteId}|${ds}`);
     if (!e) return { error: T('Das hat nicht geklappt. Versuch es noch einmal.') };
     if (time !== undefined) { if (time) e.time = time; else delete e.time; e.timeAt = Date.now(); }
-    if (date) { setSkip(n, ds, true); await DB.put('notes', n); e.date = nd; e.status = 'planned'; }
+    if (date) { if (setSkip(n, ds, true) && !e.movedFrom) e.movedFrom = ds; await DB.put('notes', n); e.date = nd; e.status = 'planned'; }
     await DB.put('entries', e);
     return { id: e.id, date: e.date };
   }
@@ -186,6 +186,8 @@ async function moveOccurrence(noteId, ds, { all = false, date = null, time } = {
   if (date && shift) {
     const mv = S.entries.filter(e => e.noteId === noteId && e.occ && e.status === 'planned' && !isRange(e) && e.date >= ds && occursRaw(old, e.date) && !(old.skips || []).includes(e.date));
     for (const e of mv) { e.date = iso(addDays(parse(e.date), shift)); await DB.put('entries', e); }
+    // Einzeln verschobene bleiben, wo sie sind; nur der Tag, von dem sie kommen, wandert mit
+    for (const e of S.entries.filter(e => e.noteId === noteId && e.movedFrom >= ds)) { e.movedFrom = iso(addDays(parse(e.movedFrom), shift)); await DB.put('entries', e); }
   }
   if (old.start >= cut) apply(old);
   else {
@@ -638,7 +640,7 @@ function sharedEntryLocked(id) {
   if (typeof sharedLocked !== 'function') return false;
   const e = S.entries.find(x => x.id === id);
   const n = id.startsWith('v|') ? noteById(id.split('|')[1]) : e && noteById(e.noteId);
-  if (!n?.shared || !(id.startsWith('v|') || e?.shared)) return false;
+  if (!n?.shared || !(id.startsWith('v|') || e?.shared || e?.xs)) return false;
   return sharedLocked(n);
 }
 const shareBtn = id => (typeof shareBtnHTML === 'function' ? shareBtnHTML(id) : '');
@@ -767,7 +769,7 @@ const holCfg = () => S.profile?.hol || {};
 const holsOf = ds => (typeof HOLIDAYS === 'undefined' ? [] : HOLIDAYS.forDay(ds, holCfg()));
 const calHols = ds => (calHidden().has('hol') ? [] : holsOf(ds));
 // Hinweis zu Feiertagen einzelner Länder: bei ein oder zwei Ländern mit Namen
-const holNote = h => (!h.note ? '' : h.states?.length === 1 ? T('nur in {s}', { s: h.states[0] }) : h.states?.length === 2 ? T('in {a} und {b}', { a: h.states[0], b: h.states[1] }) : T(h.note));
+const holNote = h => (!h.note ? '' : h.states?.length === 1 ? T('nur in {s}', { s: T(h.states[0]) }) : h.states?.length === 2 ? T('in {a} und {b}', { a: T(h.states[0]), b: T(h.states[1]) }) : T(h.note));
 const holName = h => T(h.name) + (h.note ? ` (${holNote(h)})` : '');
 const holNames = list => list.map(holName).join(', ');
 // Zeile in der Tagesliste und unter dem Kalender: ganz oben, nicht anklickbar
@@ -3375,7 +3377,7 @@ async function saveNotePageNow(f) {
     if (cur) {
       const nn = noteById(cur.noteId);
       if (cur.date !== when.date && scope !== 'extra' && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
-        setSkip(nn, cur.date, true);
+        if (setSkip(nn, cur.date, true) && !cur.movedFrom) cur.movedFrom = cur.date;
         await DB.put('notes', nn);
       }
       const moved = cur.date !== when.date;
@@ -3396,7 +3398,7 @@ async function saveNotePageNow(f) {
       // Kommt der alte Tag aus der Wiederholung, wird er übersprungen, sonst taucht er wieder auf
       const nn = noteById(cur.noteId);
       if (scope !== 'extra' && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
-        setSkip(nn, cur.date, true);
+        if (setSkip(nn, cur.date, true) && !cur.movedFrom) cur.movedFrom = cur.date;
         await DB.put('notes', nn);
       }
       cur.date = newDate;
@@ -4015,7 +4017,7 @@ function holMenuHTML() {
     <label class="mitem switch-row"><span>${T('Feiertage im Kalender')}<small class="msub">${T('Gesetzliche Feiertage und Anlässe wie Muttertag. Klappt auch ohne Internet.')}</small></span><input type="checkbox" role="switch" class="switch" id="hol-on" aria-label="${T('Feiertage im Kalender')}" ${h.off ? '' : 'checked'}></label>
     <fieldset class="hol-opts"${h.off ? ' disabled' : ''}>
       <div class="mitem lang-row"><span>${T('Land')}</span><div class="seg sm">${HOLIDAYS.COUNTRIES.map(([k, t]) => `<button type="button" data-action="hol-country" data-c="${k}" aria-pressed="${c === k}">${T(t)}</button>`).join('')}</div></div>
-      <label class="mitem lang-row hol-state-row"${c === 'DE' ? '' : ' hidden'}><span>${T('Bundesland')}</span><select id="hol-state" class="hol-sel" aria-label="${T('Bundesland')}"><option value="">${T('Nicht gewählt')}</option>${HOLIDAYS.DE_STATES.map(([k, t]) => `<option value="${k}" ${h.s === k ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+      <label class="mitem lang-row hol-state-row"${c === 'DE' ? '' : ' hidden'}><span>${T('Bundesland')}</span><select id="hol-state" class="hol-sel" aria-label="${T('Bundesland')}"><option value="">${T('Nicht gewählt')}</option>${HOLIDAYS.DE_STATES.map(([k, t]) => `<option value="${k}" ${h.s === k ? 'selected' : ''}>${esc(T(t))}</option>`).join('')}</select></label>
       <label class="mitem switch-row"><span>${T('Nur gesetzliche Feiertage')}<small class="msub">${T('Ohne Anlässe wie Valentinstag, Advent oder Zeitumstellung')}</small></span><input type="checkbox" role="switch" class="switch" id="hol-legal" aria-label="${T('Nur gesetzliche Feiertage')}" ${h.legal ? 'checked' : ''}></label>
       <p class="help hol-help">${T(c === 'DE' && !h.s ? 'Ohne Bundesland stehen Feiertage einzelner Länder mit dem Hinweis „in einigen Bundesländern“ im Kalender.' : c === 'CH' ? 'Feiertage einzelner Kantone stehen mit dem Hinweis „in einigen Kantonen“ im Kalender.' : '')}</p>
     </fieldset>
@@ -4445,7 +4447,7 @@ async function importBackup(file) {
   const noteMap = new Map();
   const notes = data.notes.map(n => { const id = uid(); noteMap.set(n.id, id); return { id, profileId: p.id, title: cutStr(n.title || 'Ohne Namen', 60), color: COLORS.some(c => c[0] === n.color) ? n.color : nextColor(), recur: validRecur(n.recur), recurPast: (Array.isArray(n.recurPast) ? n.recurPast.map(validRecur).filter(Boolean) : []), ...(n.pause === true ? { pause: true } : {}), ...(TYPES.includes(n.type) ? { type: n.type } : {}), ...(typeof n.text === 'string' && n.text.trim() ? { text: n.text.slice(0, DETAILS_MAX) } : {}), ...(Number.isInteger(n.born) && n.born >= 1900 && n.born <= new Date().getFullYear() ? { born: n.born } : {}), ...(validLink(n.link) ? { link: validLink(n.link) } : {}), ...(typeof validWho === 'function' && validWho(n.who) ? { who: validWho(n.who) } : {}), ...(typeof n.tpl === 'string' ? { tpl: n.tpl.slice(0, 80) } : {}), createdAt: n.createdAt || Date.now() }; });
   const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
-  const entries = data.entries.filter(e => noteMap.has(e.noteId) && isDate(e.date)).map(e => ({ id: uid(), profileId: p.id, noteId: noteMap.get(e.noteId), date: e.date, ...(isDate(e.end) && e.end > e.date ? { end: e.end } : {}), ...(validLoc(e.loc) ? { loc: validLoc(e.loc) } : {}), ...(!(isDate(e.end) && e.end > e.date) && validTime(e.time) ? { time: validTime(e.time), timeAt: e.timeAt || Date.now() } : {}), ...(isDate(e.end) && rtimeOf(e) ? { rtime: rtimeOf(e) } : {}), status: e.status === 'planned' ? 'planned' : 'done', ...(e.occ === true ? { occ: true } : {}), ...(typeof e.details === 'string' && e.details.trim() ? { details: e.details.slice(0, DETAILS_MAX), detailsAt: e.detailsAt || Date.now() } : {}), createdAt: e.createdAt || Date.now() }));
+  const entries = data.entries.filter(e => noteMap.has(e.noteId) && isDate(e.date)).map(e => ({ id: uid(), profileId: p.id, noteId: noteMap.get(e.noteId), date: e.date, ...(isDate(e.end) && e.end > e.date ? { end: e.end } : {}), ...(validLoc(e.loc) ? { loc: validLoc(e.loc) } : {}), ...(!(isDate(e.end) && e.end > e.date) && validTime(e.time) ? { time: validTime(e.time), timeAt: e.timeAt || Date.now() } : {}), ...(isDate(e.end) && rtimeOf(e) ? { rtime: rtimeOf(e) } : {}), status: e.status === 'planned' ? 'planned' : 'done', ...(e.occ === true ? { occ: true } : {}), ...(typeof e.movedFrom === 'string' && isDate(e.movedFrom) ? { movedFrom: e.movedFrom } : {}), ...(typeof e.details === 'string' && e.details.trim() ? { details: e.details.slice(0, DETAILS_MAX), detailsAt: e.detailsAt || Date.now() } : {}), createdAt: e.createdAt || Date.now() }));
   const diary = (data.diary || []).filter(d => isDate(d.date)).map(d => ({ id: `${p.id}|${d.date}`, profileId: p.id, date: d.date, text: String(d.text || ''), ...(validLoc(d.loc) ? { loc: validLoc(d.loc) } : {}), mediaCount: 0, updatedAt: Date.now(), textAt: Date.now(), locAt: Date.now() }));
   const diaryMap = new Map(diary.map(d => [d.date, d]));
   const media = [];
@@ -6436,7 +6438,7 @@ async function dropMove(id, from, to, time) {
     const clash = clashOf(nid, nd, null, t, e);
     if (clash) { toast(clashText(clash, nid, nd, null, t)); return; }
     // Kam der alte Tag aus der Wiederholung, fällt er dort aus – sonst stünde er gleich wieder da
-    if (nd !== e.date) { const r = ruleFor(n, e.date); if (r && occursRaw(r, e.date) && setSkip(n, e.date, true)) await DB.put('notes', n); }
+    if (nd !== e.date) { const r = ruleFor(n, e.date); if (r && occursRaw(r, e.date) && setSkip(n, e.date, true)) { if (!e.movedFrom) e.movedFrom = e.date; await DB.put('notes', n); } }
     if (nd !== e.date && nd >= todayIso()) e.status = 'planned';
     e.date = nd;
     if (time !== undefined) { if (time) e.time = time; else delete e.time; e.timeAt = Date.now(); }
