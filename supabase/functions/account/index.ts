@@ -172,13 +172,19 @@ async function register(b: any) {
 
 // Anmelden mit der Anmelde-E-Mail (ältere Konten ohne E-Mail noch mit der öffentlichen ID)
 async function login(b: any) {
+  const t0 = Date.now();
+  const r: any = await login1(b);
+  // Jede Ablehnung dauert gleich lang, sonst verrät die Antwortzeit, ob es das Konto gibt
+  if (r.error) await sleep(Math.max(0, 900 - (Date.now() - t0)) + Math.random() * 100);
+  return r;
+}
+async function login1(b: any) {
   const who = typeof b.login === 'string' ? b.login : b.handle;
   if (typeof who !== 'string' || !who.trim() || who.length > 254 || !pinOk(b.pin)) return { error: 'wrong' };
   const acc = await rpc('srv_find_login', { p_login: who.trim() });
   // Unbekannt: dieselbe Antwort und dieselbe Sperre wie bei einem echten Konto, damit sich nicht herausfinden lässt, wer ein Konto hat
   if (!acc) {
     const t = await rpc('srv_ghost_try', { p_key: await sha256(`${env('PIN_PEPPER')}:${who.trim().toLowerCase()}`) });
-    await sleep(150 + Math.random() * 200);
     if (t?.locked_until) return { error: 'locked', until: t.locked_until };
     return t?.last ? { error: 'locked', until: t.until } : { error: 'wrong' };
   }

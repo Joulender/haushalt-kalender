@@ -145,13 +145,16 @@ async function putFile(path, bytes, message, sha) {
 const extOf = m => (m.type === 'audio' ? (m.mime?.includes('webm') ? 'webm' : m.mime?.includes('ogg') ? 'ogg' : 'm4a') : 'jpg');
 const mediaPath = (pid, m, encrypted) => `profiles/${pid}/media/${m.id}.${encrypted ? 'bin' : extOf(m)}`;
 
+// „Heute beim Öffnen zeigen“: Wert und Zeitstempel, nur wenn beides gültig ist. Zeiten aus der Zukunft (falsche Uhr) zählen als jetzt.
+const todayOf = p => (typeof p?.today === 'boolean' && Number.isFinite(p.todayAt) && p.todayAt > 0 ? { today: p.today, todayAt: Math.min(p.todayAt, Date.now()) } : {});
+
 function cloudDoc(profile, snap) {
   return {
     app: 'haushalt-kalender', version: 1, kind: 'online-backup',
-    profile: { id: profile.id, name: profile.name, color: profile.color, ...(profile.lang ? { lang: profile.lang } : {}), metaAt: profile.metaAt || 0, pin: profile.pin || null, createdAt: profile.createdAt, ...(profile.travel ? { travel: profile.travel } : {}), ...(profile.tpls?.length ? { tpls: profile.tpls } : {}), ...(profile.friends?.length ? { friends: profile.friends } : {}), ...(profile.fcats?.length ? { fcats: profile.fcats } : {}) },
+    profile: { id: profile.id, name: profile.name, color: profile.color, ...(profile.lang ? { lang: profile.lang } : {}), ...todayOf(profile), metaAt: profile.metaAt || 0, pin: profile.pin || null, createdAt: profile.createdAt, ...(profile.travel ? { travel: profile.travel } : {}), ...(profile.tpls?.length ? { tpls: profile.tpls } : {}), ...(profile.friends?.length ? { friends: profile.friends } : {}), ...(profile.fcats?.length ? { fcats: profile.fcats } : {}) },
     notes: snap.notes, entries: snap.entries,
     diary: snap.diary.map(d => ({ ...d })),
-    media: snap.media.map(m => ({ id: m.id, date: m.date, type: m.type, mime: m.mime, duration: m.duration || 0, createdAt: m.createdAt })),
+    media: snap.media.map(m => ({ id: m.id, date: m.date, type: m.type, mime: m.mime, duration: m.duration || 0, createdAt: m.createdAt, ...(m.updatedAt ? { updatedAt: m.updatedAt } : {}) })),
     deleted: tombs(profile.id),
   };
 }
@@ -167,10 +170,11 @@ function tombs(pid) {
   for (const k of Object.keys(t)) if (t[k] < min) delete t[k];
   return t;
 }
-function addTombs(pid, ids) {
+function addTombs(pid, ids, stamps = {}) {
   if (!pid || !ids.length || !(pCloud(pid)?.enabled || (typeof acct === 'function' && acct(pid)))) return;
   const t = tombs(pid);
-  ids.forEach(id => { t[id] = Date.now(); });
+  // Nie älter als die gelöschte Fassung, auch wenn die Uhr eines anderen Geräts vorgeht
+  ids.forEach(id => { t[id] = Math.max(Date.now(), stamps[id] || 0); });
   store.set(tombKey(pid), t);
 }
 
@@ -178,7 +182,17 @@ const stamp = o => o.updatedAt || o.createdAt || 0;
 
 // Felder mit eigenem Zeitstempel. Ändern zwei Geräte gleichzeitig verschiedene Felder (z. B. Text hier, Ort dort),
 // gewinnt pro Feld die neuere Änderung statt des ganzen Objekts.
-const FIELD_STAMPS = { diary: [['text', 'textAt'], ['loc', 'locAt']], entries: [['loc', 'locAt'], ['time', 'timeAt'], ['status', 'statusAt'], ['details', 'detailsAt'], ['sdetails', 'sdetailsAt'], ['dShare', 'dShareAt']] };
+const FIELD_STAMPS = { diary: [['text', 'textAt'], ['loc', 'locAt']], entries: [['date', 'dateAt'], ['end', 'dateAt'], ['rtime', 'dateAt'], ['loc', 'locAt'], ['time', 'timeAt'], ['status', 'statusAt'], ['details', 'detailsAt'], ['sdetails', 'sdetailsAt'], ['dShare', 'dShareAt']], notes: [['title', 'titleAt'], ['text', 'textAt']] };
+// Diese Zeitstempel setzt das Speichern selbst, wenn sich das Feld geändert hat
+const AUTO_STAMPS = { entries: { dateAt: ['date', 'end', 'rtime'] }, notes: { titleAt: ['title'], textAt: ['text'] } };
+// Langer Text, auf zwei Geräten geändert, bevor sie sich abgleichen konnten: beides behalten, statt einen still zu verwerfen
+const LONG_TEXT = { diary: ['text', 'textAt'], notes: ['text', 'textAt'], entries: ['details', 'detailsAt'] };
+function joinTexts(a, b) {
+  const key = l => l.replace(/^[☐☑] /, '').trim();
+  const have = new Set(a.split('\n').map(key));
+  const miss = b.split('\n').filter(l => key(l) && !have.has(key(l)));
+  return miss.length ? `${a.replace(/\s+$/, '')}\n${miss.join('\n')}` : a;
+}
 // Übersprungene Wiederholungstage: pro Tag gewinnt die neuere Wahl (skipAt), egal welche Fassung sonst gewinnt
 function mergeSkips(out, other) {
   const at = other.skipAt || {};
@@ -230,7 +244,7 @@ function cleanTpl(t) {
 function mergeTpls(a, b) {
   const out = new Map();
   for (const src of [a, b]) for (const t of Array.isArray(src) ? src : []) {
-    if (!t || typeof t.id !== 'string' || !t.id || !Number.isFinite(t.updatedAt)) continue;
+    if (!t || typeof t.id !== 'string' || !/^[\w:.-]{1,80}$/.test(t.id) || !Number.isFinite(t.updatedAt)) continue;
     const o = out.get(t.id);
     if (!o || t.updatedAt > o.updatedAt) out.set(t.id, cleanTpl(t));
   }
@@ -267,12 +281,14 @@ const mergeFcats = (a, b) => mergeList(a, b, cleanFcat);
 const sameList = (a, b, m) => { const k = l => JSON.stringify(m(l, []).sort((x, y) => x.id.localeCompare(y.id))); return k(a) === k(b); };
 const sameTravel = (a, b) => ['c', 'k'].every(m => { const x = a?.[m] || {}, y = b?.[m] || {}; return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(k => y[k] && y[k].v === x[k].v && y[k].at === x[k].at && !!y[k].x === !!x[k].x); });
 
-const sameObj = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+const sameObj = (a, b) => eq(a, b); // Reihenfolge der Felder egal, auch in der Tiefe (sb.js)
 
 // Führt die Online-Fassung eines anderen Geräts in die lokalen Daten ein. Neueres gewinnt, Gelöschtes bleibt gelöscht.
 // getMedia(m) liefert die Bytes einer fehlenden Datei, markDone(ids) merkt sie als vorhanden
 async function mergeRemote(pid, remote, pc, getMedia, markDone) {
-  const deleted = { ...(remote.deleted || {}), ...tombs(pid) };
+  // Pro Eintrag zählt die spätere Löschung
+  const deleted = { ...(remote.deleted || {}) };
+  for (const [id, at] of Object.entries(tombs(pid))) deleted[id] = Math.max(at, Number(deleted[id]) || 0);
   store.set(tombKey(pid), deleted);
   let travelChanged = false, profChanged = false, tplChanged = false;
   // Name und Farbe: die neuere Änderung gewinnt. Die PIN bleibt je Gerät.
@@ -286,6 +302,16 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
       if (S.profile?.id === pid) { Object.assign(S.profile, { name: next.name, color: next.color, lang: next.lang, metaAt: next.metaAt }); setLang(next.lang || 'de'); }
       await loadProfiles();
       profChanged = true;
+    }
+  }
+  // „Heute“-Fenster an oder aus: eigener Zeitstempel, damit es Name und Farbe nicht überschreibt
+  const rt = todayOf(rp);
+  if (rt.todayAt) {
+    const prof = await DB.get('profiles', pid);
+    if (prof && rt.todayAt > (prof.todayAt || 0)) {
+      await rawPut('profiles', { ...prof, ...rt });
+      if (S.profile?.id === pid) Object.assign(S.profile, rt);
+      await loadProfiles();
     }
   }
   if (remote.profile?.travel) {
@@ -317,8 +343,38 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
       tplChanged = true;
     }
   }
+  // Medien: fehlende vom anderen Gerät herunterladen. Das kann dauern, deshalb vor der Momentaufnahme:
+  // Was währenddessen geändert oder gelöscht wird, darf der alte Stand nicht überschreiben
+  const revive = list => { for (const o of list || []) if (deleted[o.id] && stamp(o) > deleted[o.id]) delete deleted[o.id]; };
+  revive(remote.media);
+  const haveMedia = new Set(await DB.keysByProfile('media', pid));
+  let mput = [];
+  const lost = [];
+  for (const m of remote.media || []) {
+    if (haveMedia.has(m.id) || deleted[m.id]) continue;
+    let bytes;
+    if (getMedia) bytes = await getMedia(m);
+    else {
+      bytes = await gh('GET', mediaPath(pid, m, pc.encrypted), { raw: true });
+      if (bytes && pc.encrypted) bytes = await decryptBytes(pc.key, bytes);
+    }
+    if (!bytes) { lost.push(m); continue; }
+    mput.push({ ...m, profileId: pid, blob: new Blob([bytes], { type: m.mime || '' }) });
+  }
+  if (getMedia) patchAcct(pid, { mediaLost: lost });
   const snap = await DB.snapshotProfile(pid);
+  // Was seit dem Start gelöscht oder zurückgeholt wurde, gilt (ab hier bis zum Schreiben wird nicht mehr gewartet)
+  const fresh = tombs(pid);
+  for (const id of Object.keys(deleted)) if (!fresh[id]) delete deleted[id];
+  Object.assign(deleted, fresh);
+  revive(remote.media);
+  mput = mput.filter(m => !deleted[m.id]);
   const changes = {};
+  // Nach dem Löschen geändert oder zurückgeholt (Rückgängig, neu geschrieben, wieder angenommen): dann gilt das Neuere
+  for (const st of ['notes', 'entries', 'diary', 'media']) { revive(remote[st]); revive(snap[st]); }
+  store.set(tombKey(pid), deleted);
+  const since = (typeof acct === 'function' && acct(pid)?.mergedAt) || 0;
+  let joined = 0;
   for (const st of ['notes', 'entries', 'diary']) {
     const local = new Map(snap[st].map(o => [o.id, o]));
     const put = [], del = [];
@@ -328,6 +384,11 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
       if (!l) { put.push({ ...o, profileId: pid }); continue; }
       const m = stamp(o) > stamp(l) ? mergeFields(st, o, l) : mergeFields(st, l, o);
       const next = st === 'diary' ? { ...m, profileId: pid, mediaCount: l.mediaCount } : { ...m, profileId: pid };
+      const [f, at] = LONG_TEXT[st], la = l[at] || stamp(l), oa = o[at] || stamp(o), now = Date.now();
+      if (since && la > since && oa > since && la <= now && typeof l[f] === 'string' && typeof o[f] === 'string' && l[f].trim() && o[f].trim() && l[f] !== o[f]) {
+        const both = joinTexts(next[f] || '', next[f] === l[f] ? o[f] : l[f]);
+        if (both !== next[f]) { next[f] = both; next[at] = next.updatedAt = Math.max(now, la, oa) + 1; joined++; }
+      }
       if (!sameObj(next, l)) put.push(next);
     }
     for (const o of snap[st]) if (deleted[o.id]) del.push(o.id);
@@ -379,20 +440,6 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
     ec.del = [...new Set([...ec.del, ...[...dupes].filter(id => snap.entries.some(o => o.id === id))])];
     changes.entries = ec;
   }
-  // Medien: fehlende vom anderen Gerät herunterladen
-  const haveMedia = new Set(snap.media.map(m => m.id));
-  const mput = [];
-  for (const m of remote.media || []) {
-    if (haveMedia.has(m.id) || deleted[m.id]) continue;
-    let bytes;
-    if (getMedia) bytes = await getMedia(m);
-    else {
-      bytes = await gh('GET', mediaPath(pid, m, pc.encrypted), { raw: true });
-      if (bytes && pc.encrypted) bytes = await decryptBytes(pc.key, bytes);
-    }
-    if (!bytes) continue;
-    mput.push({ ...m, profileId: pid, blob: new Blob([bytes], { type: m.mime || '' }) });
-  }
   const mdel = snap.media.filter(m => deleted[m.id]).map(m => m.id);
   if (mput.length || mdel.length) changes.media = { put: mput, del: mdel };
   if (!Object.keys(changes).length) {
@@ -414,13 +461,46 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
   else setPCloud(pid, { ...pCloud(pid), mediaDone: [...new Set([...(pCloud(pid).mediaDone || []), ...mput.map(m => m.id)])] });
   if (profChanged && S.screen === 'profiles') render();
   if (S.profile?.id === pid && S.screen === 'app') {
-    await loadProfileData();
+    await reloadOpenProfile();
     if (profChanged) renderApp();
     renderView();
     if (S.selected) renderDayTasks();
-    toast('Änderungen von einem anderen Gerät übernommen');
+    toast(joined ? 'Auf zwei Geräten gleichzeitig geändert: Beide Texte wurden zusammengefügt.' : 'Änderungen von einem anderen Gerät übernommen');
   }
   return true;
+}
+
+// Neu laden, was sich außerhalb dieses Fensters geändert hat (anderes Gerät, anderer Tab)
+async function reloadOpenProfile() {
+  // Offenes Tagebuchfeld auf den neuen Stand bringen, sonst schriebe es den alten Text beim nächsten Speichern zurück
+  const day = $('#diary-text')?.dataset.day, was = (S.diary.get(day)?.text || '');
+  await loadProfileData();
+  const ta = $('#diary-text'), now = S.diary.get(day)?.text || '';
+  if (ta && ta.dataset.day === day && now !== was && ta.value !== now) {
+    const typed = ta.value !== was, a = ta.selectionStart;
+    ta.value = typed ? mergeLines(was, ta.value, now) : now;
+    if (document.activeElement === ta) ta.setSelectionRange(Math.min(a, ta.value.length), Math.min(a, ta.value.length));
+    if (typed) ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+// Dieselbe App in zwei Tabs: Speichert der eine, lädt der andere neu, sonst schriebe er seinen alten Stand zurück
+let tabTimer = null;
+if (tabChan) tabChan.onmessage = () => { clearTimeout(tabTimer); tabTimer = setTimeout(tabReload, 150); };
+async function tabReload() {
+  const pid = S.profile?.id;
+  if (!pid || S.screen !== 'app') return;
+  try {
+    const p = await DB.get('profiles', pid);
+    if (S.profile?.id !== pid || S.screen !== 'app') return;
+    if (!p) { location.reload(); return; } // im anderen Tab gelöscht
+    const look = x => `${x.name}|${x.color}|${x.lang}`, was = look(S.profile);
+    for (const k of Object.keys(S.profile)) if (!(k in p)) delete S.profile[k];
+    Object.assign(S.profile, p);
+    await loadProfiles();
+    await reloadOpenProfile();
+    if (look(p) !== was) { setLang(p.lang || 'de'); renderApp(); }
+    refreshAll();
+  } catch (e) { console.warn(e); }
 }
 
 async function readRemoteDoc(path, pc) {
@@ -565,28 +645,64 @@ const STAMPED = ['notes', 'entries'];
     const t = S.profile && tombs(S.profile.id);
     if (t && ids.some(id => t[id])) { ids.forEach(id => delete t[id]); store.set(tombKey(S.profile.id), t); }
   };
+  // Zurückgeholtes bekommt einen neuen Zeitstempel, damit es auch auf Geräten gewinnt, die das Löschen schon kennen
+  const fresh = (st, list, pid = S.profile?.id) => {
+    if (st === 'profiles' || !pid) return;
+    const t = tombs(pid);
+    for (const o of list) if (STAMPED.includes(st) || t[o.id]) o.updatedAt = Math.max(Date.now(), (t[o.id] || 0) + 1);
+  };
+  // Gegen die gespeicherte Fassung: Zeitstempel geänderter Felder setzen, und nie einen älteren Stempel vergeben als den
+  // vorhandenen. Sonst gingen Änderungen verloren, solange die Uhr eines anderen Geräts vorgeht.
+  const FIELD_AT = ['textAt', 'locAt', 'timeAt', 'statusAt', 'detailsAt', 'sdetailsAt', 'dShareAt', 'dateAt', 'titleAt'];
+  // Seite geht gerade zu: Dann ist für das Nachlesen keine Zeit mehr, sonst ginge das Getippte verloren
+  let closing = 0;
+  for (const ev of ['pagehide', 'beforeunload']) addEventListener(ev, () => { closing = Date.now(); }, true);
+  const later = async (st, list) => {
+    if (document.hidden || Date.now() - closing < 1500) return;
+    if (!['notes', 'entries', 'diary'].includes(st) || !list.length || list.length > 200) return;
+    const old = await Promise.all(list.map(o => DB.get(st, o.id).catch(() => null)));
+    list.forEach((o, i) => {
+      const p = old[i];
+      if (!p) return;
+      if (o.updatedAt <= stamp(p)) o.updatedAt = stamp(p) + 1;
+      for (const at of FIELD_AT) if (o[at] && p[at] && o[at] < p[at]) o[at] = p[at] + 1;
+      for (const [at, fs] of Object.entries(AUTO_STAMPS[st] || {})) if (fs.some(f => !eq(o[f], p[f]))) o[at] = Math.max(Date.now(), (p[at] || 0) + 1);
+    });
+  };
+  const stampsOf = async (st, ids) => {
+    const out = {};
+    if (ids.length <= 200) for (const o of await Promise.all(ids.map(id => DB.get(st, id).catch(() => null)))) if (o) out[o.id] = stamp(o);
+    return out;
+  };
   DB.put = async (st, o) => {
-    if (STAMPED.includes(st)) o.updatedAt = Date.now();
+    fresh(st, [o]);
+    await later(st, [o]);
     if (st !== 'profiles') untomb([o.id]);
     const r = await put(st, o); cloudSoon(); return r;
   };
-  DB.del = async (st, id) => { if (st !== 'profiles') addTombs(S.profile?.id, [id]); const r = await del(st, id); cloudSoon(); return r; };
+  DB.del = async (st, id) => { if (st !== 'profiles') addTombs(S.profile?.id, [id], await stampsOf(st, [id])); const r = await del(st, id); cloudSoon(); return r; };
   DB.bulk = async (st, ops) => {
-    if (STAMPED.includes(st)) (ops.put || []).forEach(o => { o.updatedAt = Date.now(); });
-    if (st !== 'profiles') addTombs(S.profile?.id, ops.del || []);
+    fresh(st, ops.put || []);
+    await later(st, ops.put || []);
+    if (st !== 'profiles') addTombs(S.profile?.id, ops.del || [], await stampsOf(st, ops.del || []));
     // Wiederhergestelltes (Rückgängig) ist nicht mehr gelöscht
     if (st !== 'profiles') untomb((ops.put || []).map(o => o.id));
     const r = await bulk(st, ops); cloudSoon(); return r;
   };
   DB.replaceProfileData = async (pid, data = {}) => {
     // Datei-Import oder Wiederherstellen: alles Alte gilt als gelöscht, das Neue nicht
-    if (pCloud(pid)?.enabled || acct(pid)) {
-      const old = await DB.snapshotProfile(pid);
+    const track = pCloud(pid)?.enabled || acct(pid);
+    const oldIds = [];
+    if (track) for (const st of ['notes', 'entries', 'diary', 'media']) oldIds.push(...await DB.keysByProfile(st, pid));
+    if (track) { const t = tombs(pid); for (const list of Object.values(data)) for (const o of list) if (t[o.id]) o.updatedAt = Math.max(Date.now(), t[o.id] + 1); }
+    const r = await replaceProfileData(pid, data);
+    // Erst wenn das Ersetzen geklappt hat: Sonst würde ein abgebrochener Import beim nächsten Abgleich überall alles löschen
+    if (track) {
       const keep = new Set(Object.values(data).flat().map(o => o.id));
-      addTombs(pid, Object.values(old).flat().map(o => o.id).filter(id => !keep.has(id)));
+      addTombs(pid, oldIds.filter(id => !keep.has(id)));
       const t = tombs(pid); keep.forEach(id => delete t[id]); store.set(tombKey(pid), t);
     }
-    const r = await replaceProfileData(pid, data); cloudSoon(); return r;
+    cloudSoon(); return r;
   };
 }
 window.addEventListener('online', () => cloudSoon(1000));
@@ -871,6 +987,8 @@ async function cloudRestore() {
   // Die PIN gehört zum Gerät: ein vorhandenes Profil behält seine, ein neu angelegtes übernimmt die gesicherte
   const profile = { ...(exists || {}), id: pid, name: prof.name, color: prof.color, lang: exists?.lang || (prof.lang === 'en' ? 'en' : 'de'), metaAt: prof.metaAt || 0, pin: exists ? exists.pin || null : prof.pin || null, createdAt: prof.createdAt || Date.now(), lastBackupAt: Date.now() };
   if (prof.travel) profile.travel = mergeTravel(exists?.travel, prof.travel);
+  for (const [key, m] of [['tpls', mergeTpls], ['friends', mergeFriends], ['fcats', mergeFcats]]) if (Array.isArray(prof[key])) profile[key] = m(exists?.[key], prof[key]);
+  if ((prof.todayAt || 0) > (exists?.todayAt || 0)) Object.assign(profile, todayOf(prof));
   try {
     await rawPut('profiles', profile);
     await DB.replaceProfileData(pid, {

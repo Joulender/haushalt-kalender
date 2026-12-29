@@ -77,6 +77,8 @@ async function sbToken(pid) {
   if (!refreshing.has(pid)) {
     refreshing.set(pid, (async () => {
       const res = await sbFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: a.rt }) });
+      // Ein anderer Tab war schneller und hat schon eine neue Sitzung gespeichert
+      if (res.status === 400 && acct(pid)?.rt && acct(pid).rt !== a.rt) return;
       if (res.status === 400 || res.status === 401 || res.status === 403) { patchAcct(pid, { needLogin: true }); throw new CloudError(sbErrText(401), 401); }
       if (!res.ok) throw new CloudError(sbErrText(res.status), res.status);
       patchAcct(pid, sessionOf(await res.json()));
@@ -86,10 +88,16 @@ async function sbToken(pid) {
   return acct(pid).at;
 }
 
+// Ein halbes Emoji (beim Kürzen zerschnitten) lehnt die Datenbank ab, dann käme gar nichts mehr hoch: vorher ersetzen
+const HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const sbJson = args => {
+  const s = JSON.stringify(args);
+  return /\\ud[89a-f][0-9a-f]{2}/i.test(s) ? JSON.stringify(args, (k, v) => (typeof v === 'string' ? v.replace(HALF, '\uFFFD') : v)) : s;
+};
 async function sbRpc(pid, fn, args = {}) {
   for (let i = 0; i < 2; i++) {
     const tok = await sbToken(pid);
-    const res = await sbFetch(`/rest/v1/rpc/${fn}`, { method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
+    const res = await sbFetch(`/rest/v1/rpc/${fn}`, { method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: sbJson(args) });
     // 403 mit Code 28000: Die Sitzung wurde auf dem Server beendet (Gerät abgemeldet, PIN geändert). Der Tokenwechsel entscheidet, ob neu angemeldet werden muss.
     const ended = res.status === 403 && /"28000"/.test(await res.clone().text().catch(() => ''));
     if ((res.status === 401 || ended) && i === 0) { patchAcct(pid, { exp: 0 }); continue; }
@@ -152,13 +160,23 @@ async function e2eUnwrap(pass, sealed) {
     return bytesToB64(await decryptBytes(kek, b64ToBytes(sealed.wk)));
   } catch { return null; }
 }
+const E2E_ZIP = 4e6;
+const pipeBytes = async (b, s) => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(s)).arrayBuffer());
 async function e2eSeal(pid, doc) {
   const k = acct(pid).e2e;
-  const ct = await encryptBytes(k.dk, textBytes(JSON.stringify(doc)));
-  return { e2e: 1, kdf: k.kdf, wk: k.wk, since: k.since, ...(k.rk ? { rk: k.rk } : {}), ct: bytesToB64(ct), savedAt: doc.savedAt };
+  // Verschlüsselt wächst alles um ein Drittel und lässt sich nicht mehr verkleinern: Große Daten vorher packen
+  let bytes = textBytes(JSON.stringify(doc)), z = 0;
+  if (bytes.length > E2E_ZIP && typeof CompressionStream === 'function') { bytes = await pipeBytes(bytes, new CompressionStream('gzip')); z = 1; }
+  const ct = await encryptBytes(k.dk, bytes);
+  return { e2e: 1, kdf: k.kdf, wk: k.wk, since: k.since, ...(k.rk ? { rk: k.rk } : {}), ct: bytesToB64(ct), ...(z ? { z } : {}), savedAt: doc.savedAt };
 }
 async function e2eOpenWith(dk, sealed) {
-  return JSON.parse(new TextDecoder().decode(await decryptBytes(dk, b64ToBytes(sealed.ct))));
+  let b = new Uint8Array(await decryptBytes(dk, b64ToBytes(sealed.ct)));
+  if (b[0] === 0x1f && b[1] === 0x8b) {
+    if (typeof DecompressionStream !== 'function') throw new CloudError(T('Dieser Browser ist zu alt, um deine Daten zu öffnen. Bitte aktualisiere ihn.'), 426);
+    b = await pipeBytes(b, new DecompressionStream('gzip'));
+  }
+  return JSON.parse(new TextDecoder().decode(b));
 }
 // Verschlüsselte Fassung vom Server öffnen. Ohne passenden Schlüssel (neues Gerät, auf einem anderen Gerät neu
 // eingeschaltet): nichts hochladen, sondern nach dem Passwort fragen.
@@ -167,9 +185,11 @@ async function e2eOpen(pid, sealed) {
   if (dk) {
     try {
       const doc = await e2eOpenWith(dk, sealed);
-      if (acct(pid).e2e.wk !== sealed.wk || acct(pid).e2e.rk?.wk !== sealed.rk?.wk) patchAcct(pid, { e2e: { ...acct(pid).e2e, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since, rk: sealed.rk || null } });
+      // Hier gerade geändertes Passwort oder neuer Wiederherstellungsschlüssel ist noch nicht hochgeladen: behalten und gleich senden
+      if (acct(pid).e2eNew) patchAcct(pid, { lastHash: null });
+      else if (acct(pid).e2e.wk !== sealed.wk || acct(pid).e2e.rk?.wk !== sealed.rk?.wk) patchAcct(pid, { e2e: { ...acct(pid).e2e, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since, rk: sealed.rk || null } });
       return doc;
-    } catch { /* anderer Schlüssel: Passwort nötig */ }
+    } catch (e) { if (e instanceof CloudError) throw e; /* sonst anderer Schlüssel: Passwort nötig */ }
   }
   // Gerade ausgeschaltet: Der alte Schlüssel liest die letzte verschlüsselte Fassung noch (nur lesen, hochgeladen wird
   // unverschlüsselt). Wurde woanders mit neuem Passwort eingeschaltet, passt er nicht: dann nach dem Passwort fragen.
@@ -285,7 +305,7 @@ async function rkCreate(pid) {
   if (!k) return;
   const key = rkMake();
   const rk = await rkWrap(k.dk, key);
-  patchAcct(pid, { e2e: { ...acct(pid).e2e, rk }, lastHash: null });
+  patchAcct(pid, { e2e: { ...acct(pid).e2e, rk }, e2eNew: true, lastHash: null });
   if (typeof cloudSoon === 'function') cloudSoon(300);
   await rkShow(pid, key);
 }
@@ -344,7 +364,7 @@ async function e2eUnlock(pid = S.profile?.id) {
   const got = await e2eAskPass(need);
   if (!got) return;
   // Dateien neu hochladen: Was dieses Gerät vorher unverschlüsselt geschickt hat, wird so überschrieben
-  patchAcct(pid, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: need.since, rk: need.rk || null }, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [], lastError: null });
+  patchAcct(pid, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: need.since, rk: need.rk || null }, e2eNew: got.wk !== need.wk, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [], lastError: null });
   toast('Wird abgeglichen …');
   try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Alles abgeglichen'); }
   catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen.'); }
@@ -416,7 +436,7 @@ async function e2eDialog() {
     if (!fd) return;
     const k = acct(pid).e2e, salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
     const wk = bytesToB64(await encryptBytes(await deriveKey(String(fd.get('p1')), salt, KDF_ITER), b64ToBytes(k.dk)));
-    patchAcct(pid, { e2e: { ...k, wk, kdf: { salt, iter: KDF_ITER } }, lastHash: null });
+    patchAcct(pid, { e2e: { ...k, wk, kdf: { salt, iter: KDF_ITER } }, e2eNew: true, lastHash: null });
     cloudSoon(300);
     toast('Passwort geändert');
     return;
@@ -440,11 +460,13 @@ async function e2eDialog() {
   const k = await e2eNew(String(fd.get('p1')));
   // Alles neu hochladen: das Dokument und alle Dateien, diesmal verschlüsselt (überschreibt die alten)
   patchAcct(pid, { e2e: k, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [] });
+  // Speicher des Browsers voll: Ohne gemerkten Schlüssel ginge alles unverschlüsselt hoch
+  if (acct(pid)?.e2e?.dk !== k.dk) { toast('Die Verschlüsselung ließ sich nicht einschalten: Der Speicher auf diesem Gerät ist voll.'); return; }
   toast('Wird verschlüsselt und abgeglichen …');
   // Gleich einen Wiederherstellungsschlüssel zum Ausdrucken anbieten (wird mit dem ersten Abgleich hochgeladen)
   const shown = rkMake();
   patchAcct(pid, { e2e: { ...acct(pid).e2e, rk: await rkWrap(k.dk, shown) } });
-  try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Verschlüsselung ist an'); }
+  try { await cloudSync(pid, { force: true }); const a = acct(pid); toast(a?.lastError ? T(a.lastError) : a?.mediaMiss ? T('Verschlüsselung ist an. Einige ältere Fotos oder Sprachmemos ließen sich nicht neu hochladen und liegen noch unverschlüsselt im Konto.') : 'Verschlüsselung ist an'); }
   catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen. Er wird später erneut versucht.'); }
   await rkShow(pid, shown);
 }
@@ -457,6 +479,13 @@ const mediaFullSaid = new Set(); // „Speicher voll“ nur einmal pro Sitzung m
 function serverDoc(profile, snap) {
   const doc = cloudDoc(profile, snap);
   doc.profile = { ...doc.profile, pin: null }; // die PIN bleibt auf dem Gerät
+  // Dateien, die sich hier nicht laden ließen, bleiben in der Liste: Sonst fände sie kein Gerät mehr
+  const have = new Set(doc.media.map(m => m.id));
+  // Der zuletzt abgeglichene Stand geteilter Termine reist mit: Sonst hält ein zweites eigenes Gerät eine alte Fassung für eine neue Änderung
+  const sh = sharedIds(doc.notes, doc.entries), st = shareState(profile.id);
+  const list = Object.keys(st).filter(id => sh.has(id) && st[id]?.base && st[id].rev).sort();
+  if (list.length) doc.shares = Object.fromEntries(list.map(id => [id, { rev: st[id].rev, base: canon(st[id].base) }]));
+  doc.media.push(...(acct(profile.id)?.mediaLost || []).filter(m => !have.has(m.id) && !doc.deleted[m.id]));
   return doc;
 }
 
@@ -490,6 +519,7 @@ async function acctSync(pid, depth = 0) {
       else if (data && acct(pid).e2e && await e2eOffValid(pid, data.e2eOff)) patchAcct(pid, { e2e: null, e2eOld: acct(pid).e2e, e2eOffProof: data.e2eOff, lastHash: null, mediaDone: [] });
       if (data) {
         await mergeRemote(pid, data, null, async m => sbMedia(pid, 'GET', m.id), ids => patchAcct(pid, { mediaDone: [...new Set([...(acct(pid).mediaDone || []), ...ids])] }));
+        await mergeShareState(pid, data.shares);
       }
       patchAcct(pid, { rev: r?.rev || 0, lastHash: null });
       profile = await DB.get('profiles', pid);
@@ -499,21 +529,26 @@ async function acctSync(pid, depth = 0) {
     const snap = await DB.snapshotProfile(pid);
     // 2b. Neue Fotos und Sprachmemos, jede Datei einmal
     const done = new Set(acct(pid).mediaDone || []);
+    // Zu große Dateien nicht bei jedem Abgleich erneut hochladen, aber weiter als „nur auf diesem Gerät“ zählen
+    const big = new Set(acct(pid).mediaBig || []);
+    let miss = 0;
     for (const m of snap.media) {
       if (done.has(m.id) || !m.blob || leaving.has(pid)) continue;
+      if (big.has(m.id)) { miss++; continue; }
       try { await sbMedia(pid, 'POST', m.id, m.blob); }
       catch (e) {
         if (e?.status !== 507 && e?.status !== 413) throw e;
         if (!mediaFullSaid.has(pid + e.status)) { mediaFullSaid.add(pid + e.status); if (pid === S.profile?.id) toast(e.message); }
-        if (e.status === 507) break;
-        // Zu groß: nicht bei jedem Abgleich erneut hochladen
-        done.add(m.id);
-        patchAcct(pid, { mediaDone: [...done] });
+        if (e.status === 507) { miss = snap.media.filter(x => x.blob && !done.has(x.id)).length; break; }
+        miss++;
+        big.add(m.id);
+        patchAcct(pid, { mediaBig: [...big] });
         continue;
       }
       done.add(m.id);
       patchAcct(pid, { mediaDone: [...done] });
     }
+    if ((acct(pid).mediaMiss || 0) !== miss) patchAcct(pid, { mediaMiss: miss });
     // 2c. Gelöschte erst nach 10 Minuten auch online entfernen (Zeit für „Rückgängig“)
     const t = tombs(pid), have = new Set(snap.media.map(m => m.id));
     for (const id of [...done]) {
@@ -523,16 +558,21 @@ async function acctSync(pid, depth = 0) {
       patchAcct(pid, { mediaDone: [...done] });
     }
     // 3. Eigene Fassung hochladen, wenn sich etwas geändert hat
+    const t0 = Date.now();
     const doc = serverDoc(profile, await DB.snapshotProfile(pid));
     const hash = await sha256Hex(textBytes(JSON.stringify(doc)));
     if (hash !== acct(pid).lastHash) {
       if (leaving.has(pid) || !(await DB.get('profiles', pid))) return false;
       const plain = { ...doc, savedAt: new Date().toISOString(), ...(acct(pid).e2eOffProof ? { e2eOff: acct(pid).e2eOffProof } : {}) };
+      const k0 = acct(pid).e2e;
       const res = await sbRpc(pid, 'put_doc', { p_data: acct(pid).e2e ? await e2eSeal(pid, plain) : plain, p_rev: acct(pid).rev || 0 });
       if (res?.error) throw new CloudError(T('Deine Daten sind zu groß für den Abgleich (über 10 MB). Sie bleiben auf diesem Gerät.'), 413);
       if (res?.conflict) { patchAcct(pid, { rev: -1 }); return acctSync(pid, depth + 1); }
-      patchAcct(pid, { rev: res.rev, lastHash: hash });
+      // Während des Sendens noch einmal geändert: dann gleich noch einmal senden
+      const same = acct(pid).e2e?.wk === k0?.wk && acct(pid).e2e?.rk?.wk === k0?.rk?.wk;
+      patchAcct(pid, { rev: res.rev, lastHash: same ? hash : null, e2eNew: !same });
     }
+    patchAcct(pid, { mergedAt: t0 }); // alles bis hierhin kennt der Server: nur spätere eigene Änderungen können sich mit anderen überschneiden
     // Name und Farbe für Einladungen aktuell halten
     if (acct(pid).name !== profile.name || acct(pid).color !== profile.color) {
       await sbRpc(pid, 'set_account', { p_name: profile.name, p_color: profile.color });
@@ -550,6 +590,8 @@ async function acctSync(pid, depth = 0) {
   }
 }
 
+const mediaMissText = n => (n === 1 ? T('Ein Foto oder Sprachmemo passt nicht ins Konto und liegt nur auf diesem Gerät.') : T('{n} Fotos oder Sprachmemos passen nicht ins Konto und liegen nur auf diesem Gerät.', { n }));
+
 function acctStatusText(pid = S.profile?.id) {
   const a = acct(pid);
   if (!a) return '';
@@ -558,12 +600,13 @@ function acctStatusText(pid = S.profile?.id) {
   if (a.e2eNeed) return T('Verschlüsselt: Tippe hier und gib dein Verschlüsselungs-Passwort ein.');
   const when = a.lastSyncAt ? new Date(a.lastSyncAt).toLocaleString(LOC(), { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
   if (a.lastError) return `${T(a.lastError)}${when ? ' ' + T('Zuletzt abgeglichen am {w}.', { w: when }) : ''}`;
+  if (a.mediaMiss) return mediaMissText(a.mediaMiss);
   return when ? T('Alle Geräte abgeglichen, zuletzt am {w} Uhr.', { w: when }) : T('Erster Abgleich läuft …');
 }
 
 function updateAcctStatus() {
   const el = $('#acct-status');
-  if (el) { const a = acct(S.profile?.id); el.textContent = acctStatusText(); el.classList.toggle('err', !!(a?.lastError || a?.needLogin || a?.e2eNeed)); }
+  if (el) { const a = acct(S.profile?.id); el.textContent = acctStatusText(); el.classList.toggle('err', !!(a?.lastError || a?.needLogin || a?.e2eNeed || a?.mediaMiss)); }
   updateBell();
 }
 
@@ -796,6 +839,7 @@ async function acctLoginDialog() {
 
 // Lädt die Daten eines Kontos auf dieses Gerät und legt das Profil an
 async function acctBringHome(res, pin) {
+  let broken = 0;
   const tmp = `login-${res.uid}`;
   setAcct(tmp, { uid: res.uid, handle: res.handle, login: res.login || null, pinAt: res.pin_at || null, ...sessionOf(res.session) });
   toast('Daten werden geladen …');
@@ -807,7 +851,7 @@ async function acctBringHome(res, pin) {
       const got = await e2eAskPass(doc, { text: 'Dein Konto ist Ende-zu-Ende-verschlüsselt. Gib dein Verschlüsselungs-Passwort ein, damit deine Daten auf dieses Gerät kommen.' });
       if (!got) throw new CloudError(T('Ohne Verschlüsselungs-Passwort lassen sich deine Daten nicht laden. Melde dich noch einmal an, wenn du es zur Hand hast.'), 423);
       // Neues Passwort über den Wiederherstellungsschlüssel: beim nächsten Abgleich hochladen
-      patchAcct(tmp, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: doc.since, rk: doc.rk || null }, ...(got.wk !== doc.wk ? { lastHash: null } : {}) });
+      patchAcct(tmp, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: doc.since, rk: doc.rk || null }, e2eNew: got.wk !== doc.wk });
       doc = await e2eOpenWith(got.dk, doc);
       toast('Daten werden geladen …');
     }
@@ -822,12 +866,12 @@ async function acctBringHome(res, pin) {
     } else {
       const media = [];
       const list = doc?.media || [];
-      let broken = 0;
+      const lost = [];
       for (let i = 0; i < list.length; i++) {
         const m = list[i];
         toast(T('Fotos und Sprachmemos werden geladen: {i} von {n}', { i: i + 1, n: list.length }));
         const bytes = await sbMedia(tmp, 'GET', m.id);
-        if (!bytes) { broken++; continue; }
+        if (!bytes) { broken++; lost.push(m); continue; }
         media.push({ ...m, profileId: pid, blob: new Blob([bytes], { type: m.mime || (m.type === 'audio' ? 'audio/mp4' : 'image/jpeg') }) });
       }
       const counts = new Map();
@@ -838,8 +882,11 @@ async function acctBringHome(res, pin) {
       const profile = {
         id: pid, name: (prof.name || me?.name || res.handle).slice(0, 40), color: COLORS.some(c => c[0] === (prof.color || me?.color)) ? prof.color || me.color : COLORS[0][0],
         lang: prof.lang === 'en' ? 'en' : 'de', metaAt: prof.metaAt || 0, pin: await makePin(pin), createdAt: prof.createdAt || Date.now(),
+        ...todayOf(prof),
         ...(prof.travel ? { travel: prof.travel } : {}),
         ...(Array.isArray(prof.tpls) ? { tpls: mergeTpls(prof.tpls, []) } : {}),
+        ...(Array.isArray(prof.friends) ? { friends: mergeFriends(prof.friends, []) } : {}),
+        ...(Array.isArray(prof.fcats) ? { fcats: mergeFcats(prof.fcats, []) } : {}),
       };
       await rawPut('profiles', profile);
       await rawReplace(pid, {
@@ -848,9 +895,9 @@ async function acctBringHome(res, pin) {
         diary, media,
       });
       store.set(tombKey(pid), doc?.deleted || {});
+      setAcct(pid, { ...base, mediaLost: lost });
       const plain = doc ? await sha256Hex(textBytes(JSON.stringify(serverDoc(profile, await DB.snapshotProfile(pid))))) : null;
-      setAcct(pid, { ...base, rev: r?.rev || 0, lastHash: plain, mediaDone: media.map(m => m.id), lastSyncAt: Date.now() });
-      if (broken) toast(broken === 1 ? T('Ein Foto oder Sprachmemo ließ sich nicht laden.') : T('{n} Fotos oder Sprachmemos ließen sich nicht laden.', { n: broken }));
+      setAcct(pid, { ...base, rev: r?.rev || 0, lastHash: base.e2eNew ? null : plain, mediaDone: media.map(m => m.id), mediaLost: lost, lastSyncAt: Date.now() });
     }
     store.del(acctKey(tmp));
     hideToast();
@@ -858,7 +905,7 @@ async function acctBringHome(res, pin) {
     // Die PIN wurde gerade eingegeben: nicht noch einmal abfragen
     const prof = S.profiles.find(p => p.id === pid);
     if (prof) await enterProfile(prof);
-    toast(T('Angemeldet als „{n}“', { n: S.profile?.name || res.handle }));
+    toast(T('Angemeldet als „{n}“', { n: S.profile?.name || res.handle }) + (broken ? '. ' + (broken === 1 ? T('Ein Foto oder Sprachmemo ließ sich nicht laden.') : T('{n} Fotos oder Sprachmemos ließen sich nicht laden.', { n: broken })) : ''));
     cloudSoon(500);
   } catch (err) {
     store.del(acctKey(tmp));
@@ -885,6 +932,7 @@ async function acctRelogin() {
     },
   });
   if (!fd || !res?.session) return;
+  if (typeof GK !== 'undefined') GK.told = null;
   patchAcct(p.id, { ...sessionOf(res.session), handle: res.handle, login: res.login || null, pinAt: res.pin_at || null, needLogin: false, pinStale: false, lastError: null });
   // Neue PIN von einem anderen Gerät: ab jetzt entsperrt sie auch dieses Gerät
   if (!(await checkPin(p, fd.get('pin')))) {
@@ -1028,15 +1076,26 @@ async function acctPinDialog() {
 }
 
 // Von diesem Gerät abmelden: Daten bleiben im Konto, auf dem Gerät verschwinden sie (mit Rückgängig)
+// Sitzung auch auf dem Server beenden, damit ein kopierter Schlüssel nichts mehr taugt
+const acctEnd = a => { if (a?.at) sbFetch('/auth/v1/logout?scope=local', { method: 'POST', headers: { Authorization: `Bearer ${a.at}` } }).catch(() => {}); };
 async function acctSignOut() {
   const p = S.profile, pid = p.id, a = acct(pid);
   if (!a) return;
   let synced = false;
   try { synced = await cloudSync(pid, { force: true }) && !acct(pid)?.lastError; } catch { synced = false; }
+  // Was nur hier liegt, ausdrücklich nennen
+  let unsent = 0;
+  if (typeof gmLoad === 'function') {
+    const g = await gmLoad(pid).catch(() => null);
+    if (g) unsent = new Set([...g.queue.filter(o => o.type !== 'react').map(o => o.id), ...Object.values(g.posts).filter(x => x.failed).map(x => x.id)]).size;
+  }
+  const miss = acct(pid)?.mediaMiss || 0;
   const ok = await confirmDialog({
     title: T('„{n}“ von diesem Gerät abmelden?', { n: p.name }),
     text: T('Das Profil und seine Daten verschwinden von diesem Gerät. In deinem Konto bleibt alles erhalten. Mit {h} und deiner PIN meldest du dich wieder an.', { h: a.login || a.handle })
-      + (synced ? '' : ' ' + T('Achtung: Der letzte Abgleich hat nicht geklappt. Änderungen, die noch nicht im Konto sind, gehen verloren.')),
+      + (synced ? '' : ' ' + T('Achtung: Der letzte Abgleich hat nicht geklappt. Änderungen, die noch nicht im Konto sind, gehen verloren.'))
+      + (miss ? ' ' + mediaMissText(miss) + ' ' + T('Beim Abmelden geht das verloren. Mach vorher ein Backup.') : '')
+      + (unsent ? ' ' + (unsent === 1 ? T('Ein Beitrag oder eine Seite in „Gemeinsam“ ist noch nicht gesendet und geht verloren.') : T('{n} Beiträge oder Seiten in „Gemeinsam“ sind noch nicht gesendet und gehen verloren.', { n: unsent })) : ''),
     ok: 'Abmelden',
   });
   if (!ok) return;
@@ -1065,9 +1124,7 @@ async function acctSignOut() {
     await loadProfiles();
     if (S.screen === 'profiles') render();
   }, () => {
-    // Erst wenn „Rückgängig“ vorbei ist: Sitzung auch auf dem Server beenden, damit ein kopierter Schlüssel nichts mehr taugt
-    const at = saved[acctKey(pid)]?.at;
-    if (at) sbFetch('/auth/v1/logout?scope=local', { method: 'POST', headers: { Authorization: `Bearer ${at}` } }).catch(() => {});
+    acctEnd(saved[acctKey(pid)]); // erst, wenn „Rückgängig“ vorbei ist
     return typeof gmWipe === 'function' ? gmWipe(pid) : null;
   });
 }
@@ -1135,18 +1192,34 @@ async function acctDeleteDialog() {
 const shareKey = pid => `hk.share.${pid}`;
 const shareState = pid => store.get(shareKey(pid), {});
 const setShareState = (pid, st) => store.set(shareKey(pid), st);
+const sharedIds = (notes, entries) => new Set([...notes.flatMap(n => [n.shared?.id, n.share?.id]), ...entries.flatMap(e => [e.shared, e.share?.id])].filter(Boolean));
+// Gemeinsamen Stand von einem anderen eigenen Gerät übernehmen, wenn er neuer ist
+async function mergeShareState(pid, shares) {
+  if (!shares || typeof shares !== 'object') return;
+  const ids = sharedIds(await DB.byProfile('notes', pid), await DB.byProfile('entries', pid));
+  const st = shareState(pid);
+  let ch = false;
+  for (const [id, x] of Object.entries(shares)) {
+    if (!ids.has(id) || !x?.base || !Number.isFinite(x.rev) || x.rev <= (st[id]?.base ? st[id].rev || 0 : 0)) continue;
+    st[id] = { ...(st[id] || {}), rev: x.rev, base: x.base };
+    ch = true;
+  }
+  if (ch) setShareState(pid, st);
+}
 const SH = { pid: null, owned: [], member: [] }; // letzte Antwort des Servers für das offene Profil
 const contactsKey = pid => `hk.contacts.${pid}`;
 
 // details: nur wenn die einladende Person „Details teilen“ eingeschaltet hat, sonst null
 // Art und Geburtsjahr bestimmt nur, wem die Notiz gehört (deshalb nicht in EDIT_FIELDS)
-const SHARED_FIELDS = { entry: ['title', 'date', 'end', 'time', 'loc', 'details', 'type', 'born', 'link', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'type', 'born', 'text', 'link', 'who'] };
+const SHARED_FIELDS = { entry: ['title', 'date', 'end', 'time', 'rtime', 'loc', 'details', 'type', 'born', 'link', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'type', 'born', 'text', 'link', 'who'] };
 // Mitändern dürfen bei einem einzelnen Termin Datum, Uhrzeit und Ort; den Namen ändert nur, wem die Notiz gehört
 // „Wer ist dran?“ dürfen alle mit Bearbeiten-Recht ändern
-const EDIT_FIELDS = { entry: ['date', 'end', 'time', 'loc', 'details', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'text', 'who'] };
+const EDIT_FIELDS = { entry: ['date', 'end', 'time', 'rtime', 'loc', 'details', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'text', 'who'] };
 // Übersprungene Tage einer Serie bleiben persönlich
 const noSkips = r => (r ? (({ skips, ...rest }) => rest)(r) : null);
-const eq = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// Unabhängig von der Reihenfolge der Felder: Die Datenbank liefert { to, from } statt { from, to }
+const canon = x => (Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).filter(k => x[k] !== undefined).sort().map(k => [k, canon(x[k])])) : x ?? null);
+const eq = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 // Zuständige Person beim Teilen: „ich“ ohne Konto lässt sich nicht teilen (wäre bei den anderen jemand anderes)
 const shareWho = w => { const v = typeof validWho === 'function' ? validWho(w) : null; return v && !v.me ? v : null; };
 
@@ -1175,12 +1248,13 @@ function shareData(kind, t) {
   const e = t.entry;
   // Eigener Termin: die Details nur, wenn geteilt. Kopie: die geteilten Details (die privaten bleiben auf dem Gerät).
   const details = t.copy ? (typeof e.sdetails === 'string' ? e.sdetails : null) : e.dShare ? e.details || '' : null;
-  return { title: t.note.title, color: t.note.color, date: e.date, end: e.end || null, time: e.time || null, loc: e.loc || null, details, ...meta };
+  return { title: t.note.title, color: t.note.color, date: e.date, end: e.end || null, time: e.time || null, rtime: rtimeOf(e), loc: e.loc || null, details, ...meta };
 }
 
 // Drei-Wege-Zusammenführung: geändert hat, wer von der letzten gemeinsamen Fassung abweicht. Haben beide geändert, gewinnt dieses Gerät.
 function merge3(kind, base, local, server, fields) {
   const out = { ...server };
+  base = base || {};
   for (const f of SHARED_FIELDS[kind]) {
     const mine = fields.includes(f) && !eq(local?.[f], base?.[f]);
     out[f] = mine ? local[f] : server[f];
@@ -1231,10 +1305,11 @@ function mergeLines(base, local, server) {
 
 // Was von anderen kommt, wird vor dem Speichern geprüft: nur gültige Werte, so wie die App sie selbst anlegt
 const isDay = x => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && !isNaN(Date.parse(x));
+const yearOdd = d => (d && (d < '1900' || d > '2101') ? T('Prüf das Jahr: {y} liegt zu weit weg.', { y: d.slice(0, 4) }) : '');
 const cleanRecur = r => noSkips(validRecur(r));
 function cleanShare(kind, d) {
   d = d && typeof d === 'object' ? d : {};
-  const out = { title: String(d.title || '').slice(0, 60), color: d.color };
+  const out = { title: cutStr(d.title, 60), color: d.color };
   if (TYPES.includes(d.type)) out.type = d.type;
   if (Number.isInteger(d.born) && d.born >= 1900 && d.born <= new Date().getFullYear()) out.born = d.born;
   // Meeting-Link: fehlt er (ältere App-Version), bleibt der bisherige stehen
@@ -1250,6 +1325,7 @@ function cleanShare(kind, d) {
   out.date = isDay(d.date) ? d.date : null;
   out.end = out.date && isDay(d.end) && d.end > out.date ? d.end : null;
   out.time = out.end ? null : validTime(d.time);
+  out.rtime = rtimeOf({ date: out.date, end: out.end, rtime: d.rtime });
   out.loc = validLoc(d.loc);
   out.details = typeof d.details === 'string' ? d.details.slice(0, 4000) : null;
   return out;
@@ -1287,7 +1363,7 @@ async function applyShare(pid, kind, t, data) {
       e[`${df}At`] = Date.now();
       eChanged = true;
     }
-    for (const f of ['date', 'end', 'time', 'loc']) {
+    for (const f of ['date', 'end', 'time', 'rtime', 'loc']) {
       if (f === 'date' && !data.date) continue;
       if (eq(e[f], data[f])) continue;
       if (data[f] == null) delete e[f]; else e[f] = data[f];
@@ -1305,7 +1381,7 @@ async function makeCopy(pid, s) {
   const d = cleanShare(s.kind, s.data);
   if (s.kind === 'entry' && !d.date) return;
   const color = COLORS.some(c => c[0] === d.color) ? d.color : COLORS[0][0];
-  const note = { id: copyNoteId(s.id, pid), profileId: pid, title: String(d.title || '').slice(0, 60) || T('Termin'), color, createdAt: Date.now(), shared: { id: s.id, kind: s.kind, owner: s.owner_name || s.owner_handle, edit: !!s.can_edit, ...(typeof d.text === 'string' ? { text: true } : {}) } };
+  const note = { id: copyNoteId(s.id, pid), profileId: pid, title: cutStr(d.title, 60) || T('Termin'), color, createdAt: Date.now(), shared: { id: s.id, kind: s.kind, owner: s.owner_name || s.owner_handle, edit: !!s.can_edit, ...(typeof d.text === 'string' ? { text: true } : {}) } };
   if (d.type) note.type = d.type;
   if (d.born) note.born = d.born;
   if (d.link) note.link = d.link;
@@ -1316,6 +1392,7 @@ async function makeCopy(pid, s) {
     const e = { id: copyEntryId(s.id, pid), profileId: pid, noteId: note.id, date: d.date, status: 'planned', createdAt: Date.now(), shared: s.id };
     if (d.end && d.end > d.date) e.end = d.end;
     if (d.time) { e.time = d.time; e.timeAt = Date.now(); }
+    if (d.rtime) e.rtime = d.rtime;
     if (d.loc) { e.loc = d.loc; e.locAt = Date.now(); }
     if (d.details != null) { e.sdetails = d.details; e.sdetailsAt = Date.now(); }
     await DB.put('entries', e);
@@ -1339,7 +1416,7 @@ async function sharesSync(pid) {
   if (!a) return;
   const res = await sbRpc(pid, 'sync_shares');
   if (!res) return;
-  const st = shareState(pid);
+  const st = shareState(pid), basis = x => JSON.stringify(Object.keys(x).sort().map(id => [id, x[id].rev, canon(x[id].base)])), before = basis(st);
   let notes = await DB.byProfile('notes', pid), entries = await DB.byProfile('entries', pid);
   let changed = false;
   const notices = [];
@@ -1410,6 +1487,7 @@ async function sharesSync(pid) {
     changed = true;
   }
   setShareState(pid, st);
+  if (basis(st) !== before && S.profile?.id === pid) cloudSoon(); // neuer gemeinsamer Stand: auch den eigenen anderen Geräten mitgeben
   addNotices(pid, notices);
   if (S.profile?.id === pid) {
     SH.pid = pid; SH.owned = res.owned || []; SH.member = res.member || [];
@@ -1425,7 +1503,7 @@ async function syncOne(pid, s, t, st, owner) {
   const prev = st[s.id];
   const fields = owner ? SHARED_FIELDS[s.kind] : s.can_edit ? EDIT_FIELDS[s.kind] : [];
   let merged;
-  if (!prev?.base) merged = owner ? { ...s.data, ...local } : s.data;
+  if (!prev?.base) merged = owner && !(s.rev > 1) ? { ...s.data, ...local } : s.data; // schon geändert und dieses Gerät kennt den Stand nicht: der Server gilt
   else merged = merge3(s.kind, prev.base, local, s.data, fields);
   let changed = false;
   if (!eq(pick(merged, s.kind), pick(local, s.kind))) changed = await applyShare(pid, s.kind, t, merged);
@@ -1809,8 +1887,9 @@ async function bellDialog() {
         ${gi.length ? `<ul class="bell-list">${gi.map(g => `
           <li class="bell-inv">
             <p><b>${esc(g.owner_name || '')}</b> ${T('lädt dich in die Gruppe ein:')} „${esc(g.emoji ? `${g.emoji} ${g.name}` : g.name)}“</p>
-            <small>${T('Gemeinsames Tagebuch und Seiten')} · ${T('nicht Ende-zu-Ende-verschlüsselt')}</small>
+            <small>${T('Gemeinsames Tagebuch und Seiten')} · ${T(g.e2e ? 'Ende-zu-Ende-verschlüsselt' : 'nicht Ende-zu-Ende-verschlüsselt')}</small>
             <div class="bell-act">
+              <button class="btn soft sm" data-gblock="${esc(g.owner)}" data-owner="${esc(g.owner_name || '')}">${T('Sperren')}</button>
               <button class="btn soft sm" data-ganswer="0" data-id="${g.id}">${T('Ablehnen')}</button>
               <button class="btn primary sm" data-ganswer="1" data-id="${g.id}">${T('Annehmen')}</button>
             </div>
@@ -1834,6 +1913,7 @@ async function bellDialog() {
     modalLayer.querySelectorAll('[data-ganswer]').forEach(btn => btn.addEventListener('click', () => { closeModal(); gmAnswer(btn.dataset.id, btn.dataset.ganswer === '1'); }));
     modalLayer.querySelectorAll('[data-gopen]').forEach(btn => btn.addEventListener('click', () => { closeModal(); gmOpenFromBell(btn.dataset.gopen, btn.dataset.day); }));
     modalLayer.querySelectorAll('[data-block]').forEach(btn => btn.addEventListener('click', () => blockOwner(btn.dataset.block, btn.dataset.owner)));
+    modalLayer.querySelectorAll('[data-gblock]').forEach(btn => btn.addEventListener('click', () => blockOwner(null, btn.dataset.owner, null, btn.dataset.gblock)));
   };
   openModal(render());
   wire();
@@ -1859,16 +1939,17 @@ async function answerInvite(sid, accept) {
 /* ---------- Sperren ---------- */
 // Wer gesperrt ist, kann mich nicht mehr finden und nicht mehr einladen. Ich verlasse seine Termine.
 // Gesperrt wird erst nach der Rückgängig-Zeit.
-async function blockOwner(sid, owner, back) {
+async function blockOwner(sid, owner, back, user = null) {
   const pid = S.profile.id;
   closeModal();
   if (!navigator.onLine) { toast('Zum Sperren brauchst du Internet.'); return; }
   const ok = await confirmDialog({ title: T('{n} sperren?', { n: owner }), text: T('Du verlässt alle Termine von {n}. {n} kann dich dann nicht mehr finden und nicht mehr einladen und sieht nur, dass du ausgetreten bist. Offene Gruppen-Einladungen zwischen euch verschwinden; Gruppen, in denen ihr beide schon seid, bleiben. Entsperren kannst du im Profilmenü unter „Gesperrte Personen“.', { n: owner }), ok: 'Sperren' });
   if (!ok) { back?.(); return; }
   toast(T('{n} wird gesperrt', { n: owner }), () => {}, async () => {
-    try { const r = await sbRpc(pid, 'block_share_owner', { p_share: sid }); if (r?.error) throw new Error(r.error); }
+    try { const r = user ? await sbRpc(pid, 'block_user', { p_user: user }) : await sbRpc(pid, 'block_share_owner', { p_share: sid }); if (r?.error) throw new Error(r.error); }
     catch { toast(T('{n} ließ sich nicht sperren. Versuch es noch einmal.', { n: owner })); return; }
     await sharesSync(pid).catch(() => {});
+    if (user) await gmSync(pid).catch(() => {});
     toast(T('{n} ist gesperrt', { n: owner }));
   });
 }

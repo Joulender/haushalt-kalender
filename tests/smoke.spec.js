@@ -31,7 +31,7 @@ test('Termin anlegen, neu laden, entsperren: der Termin ist noch da', async ({ p
   await createProfile(page);
   await startNew(page, 'Termin');
   await page.fill('#np-form input[name=title]', 'Zahnarzt Smoke');
-  await page.fill('#np-form input[name=date]', new Date().toISOString().slice(0, 10)).catch(() => {});
+  await page.fill('#np-form input[name=date]', await page.evaluate(() => todayIso()));
   await page.fill('#np-form input[name=efrom]', '15:00');
   await page.fill('#np-form input[name=eto]', '16:00');
   await save(page);

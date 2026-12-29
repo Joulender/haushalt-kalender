@@ -1,7 +1,7 @@
 /* Zusatzfunktionen (extras.js). Eigene Datei, damit style.css nicht weiter wächst. */
 
 /* Listen: „Alle Haken zurücksetzen“ neben „Neuer Punkt“ */
-.lt-foot { display: flex; align-items: center; gap: 12px; }
+.lt-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .lt-foot .lt-add { flex: 1; }
 .lt-foot .lt-reset { flex: 0 0 auto; width: auto; justify-content: flex-end; font-size: 15px; color: var(--accent); }
 

@@ -29,6 +29,8 @@ const fmtShort = s => fmt(s, { day: '2-digit', month: '2-digit', year: 'numeric'
 const fmtLong = s => fmt(s, { weekday: 'long', day: 'numeric', month: 'long' });
 const colorOf = key => (COLORS.find(c => c[0] === key) || COLORS[0])[1];
 const fmtDur = sec => `${Math.floor(sec / 60)}:${pad(Math.floor(sec % 60))}`;
+// Kürzen, ohne ein Emoji in der Mitte zu zerschneiden (ein halbes nimmt der Server nicht an)
+const cutStr = (s, n) => String(s || '').slice(0, n).replace(/[\uD800-\uDBFF]$/, '');
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privater Modus */ } },
@@ -171,19 +173,25 @@ async function moveOccurrence(noteId, ds, { all = false, date = null, time } = {
   }
   const shift = Math.round((parse(nd) - parse(ds)) / 864e5);
   const apply = x => {
-    if (time !== undefined) { if (time) x.time = time; else delete x.time; }
+    if (time !== undefined) { if (time) x.time = !time.to && x.time?.over ? { ...time, over: x.time.over } : time; else delete x.time; }
     if (date) {
       x.start = nd; x.anchor = nd;
       if (x.freq === 'weekly') x.days = [...new Set((x.days || []).map(d => (((d + shift) % 7) + 7) % 7))];
-      x.skips = (x.skips || []).filter(s => s >= nd);
+      // Übersprungene und einzeln geänderte Tage wandern mit
+      x.skips = [...new Set((x.skips || []).filter(s => s >= ds).map(s => iso(addDays(parse(s), shift))))];
+      x.skips.forEach(s => { n.skipAt = { ...(n.skipAt || {}), [s]: Date.now() }; });
     }
   };
   const cut = nd < ds ? nd : ds;
+  if (date && shift) {
+    const mv = S.entries.filter(e => e.noteId === noteId && e.occ && e.status === 'planned' && !isRange(e) && e.date >= ds && occursRaw(old, e.date) && !(old.skips || []).includes(e.date));
+    for (const e of mv) { e.date = iso(addDays(parse(e.date), shift)); await DB.put('entries', e); }
+  }
   if (old.start >= cut) apply(old);
   else {
     const until = iso(addDays(parse(cut), -1));
     n.recurPast = [...(n.recurPast || []), { ...old, until: old.until && old.until < until ? old.until : until }];
-    const next = { ...old, anchor: old.anchor || old.start, start: cut, skips: (old.skips || []).filter(s => s >= cut) };
+    const next = { ...old, anchor: old.anchor || old.start, start: cut, skips: (old.skips || []).filter(s => s >= (date ? ds : cut)) };
     apply(next);
     n.recur = next;
   }
@@ -242,7 +250,9 @@ function nextOccNote(n, afterDs, limit = 800) {
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function validTime(t) {
   if (!t || !TIME_RE.test(t.from)) return null;
-  return { from: t.from, to: TIME_RE.test(t.to) && t.to > t.from ? t.to : null };
+  const to = TIME_RE.test(t.to) && t.to > t.from ? t.to : null;
+  // over: Ende am nächsten Tag (wiederkehrende Nachtschicht 22:00 bis 06:00)
+  return { from: t.from, to, ...(!to && TIME_RE.test(t.over) && t.over <= t.from ? { over: t.over } : {}) };
 }
 const timeOf = e => (isRange(e) ? null : validTime(e.time));
 // Zeitraum mit Uhrzeit (Flug Fr 18:00 bis So 12:00, Party 20:00 bis 2:00): Beginn am ersten Tag, Ende am letzten
@@ -253,7 +263,7 @@ function fmtSpanFull(e) {
   if (!rt) return isRange(e) ? `${fmtSpan(e)} · ${T('{n} Tage', { n: spanDays(e) })}` : fmtLong(e.date);
   return `${fmtDayShort(e.date)}, ${rt.from} – ${fmtDayShort(e.end)}${rt.to ? `, ${rt.to}` : ''}`;
 }
-const fmtTime = t => (t ? (t.to ? `${t.from}–${t.to}` : t.from) : '');
+const fmtTime = t => (t ? (t.to ? `${t.from}–${t.to}` : t.over ? `${t.from}–${t.over} (+1)` : t.from) : '');
 const minOf = s => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
 
 // Besondere Tage gibt es auch vor dem Anlegen: jedes Jahr zurück bis zum Geburtsjahr (ohne Geburtsjahr unbegrenzt).
@@ -518,7 +528,7 @@ function entriesByDate(days) {
 // Termine mit Uhrzeit in zeitlicher Reihenfolge, die ohne Uhrzeit danach wie gewohnt
 // Besondere Tage stehen immer oben im Tag
 const specialFirst = (a, b) => isSpecialE(b) - isSpecialE(a);
-const byTime = (a, b) => specialFirst(a, b) || (timeOf(a)?.from || '').localeCompare(timeOf(b)?.from || '99') || sortEntries(a, b);
+const byTime = (a, b) => specialFirst(a, b) || (timeOf(a)?.from || '99').localeCompare(timeOf(b)?.from || '99') || sortEntries(a, b);
 
 function sortEntries(a, b) {
   return statusRank(a) - statusRank(b) || noteById(a.noteId).title.localeCompare(noteById(b.noteId).title, 'de');
@@ -566,6 +576,7 @@ function renderProfiles() {
       <button class="btn ${has ? 'ghost' : 'primary'} wide" data-action="new-profile">${ICON.plus}${T('Neues Profil')}</button>
       <button class="link-btn" data-action="cloud-restore">${T('Profil aus Online-Sicherung zurückholen')}</button>
       <p class="fineprint">${T('Jedes Profil hat eigene Notizen und ein eigenes Tagebuch. Die Daten liegen auf diesem Gerät, mit Online-Sicherung zusätzlich in deinem privaten Speicher.')}</p>`}
+      <button class="link-btn" data-action="lang-switch" lang="${lang() === 'en' ? 'de' : 'en'}">${lang() === 'en' ? 'Auf Deutsch' : 'English'}</button>
       <a class="fineprint legal-link" href="datenschutz.html">${T('Datenschutz')}</a>
     </section>`;
 }
@@ -601,7 +612,7 @@ function renderApp() {
   appEl.innerHTML = `
     <a class="skip-link" href="#" data-action="skip-nav">${T('Zu den Bereichen')}</a>
     <header class="topbar">
-      <span class="topbar-title">${T({ calendar: 'Kalender', diary: 'Tagebuch', shared: 'Gemeinsam', notes: 'Notizen', map: 'Karte' }[S.view])}</span>
+      <${['diary', 'notes', 'map'].includes(S.view) ? 'h1' : 'span'} class="topbar-title">${T({ calendar: 'Kalender', diary: 'Tagebuch', shared: 'Gemeinsam', notes: 'Notizen', map: 'Karte' }[S.view])}</${['diary', 'notes', 'map'].includes(S.view) ? 'h1' : 'span'}>
       ${typeof searchBtnHTML === 'function' ? searchBtnHTML() : ''}
       ${typeof bellHTML === 'function' ? bellHTML() : ''}
       <button class="avatar-btn" data-action="profile-menu" aria-label="${T('Profil {n}: Einstellungen und Backup', { n: esc(p.name) })}${backupDue() ? T(', Backup empfohlen') : ''}">${avatar(p)}${backupDue() ? '<i class="due-dot" aria-hidden="true"></i>' : ''}</button>
@@ -1024,6 +1035,20 @@ function calendarHTML() {
   return head + calFilterHTML(...span) + hint + `<div class="cal-split"><div class="cal-body" id="cal-body">${body}</div>${agendaHTML()}</div>` + legend;
 }
 
+// Handy, Monat: Nach dem Tippen auf einen Tag rückt seine Liste ins Bild. Der gewählte Tag bleibt dabei sichtbar.
+let showAgendaT = 0;
+function showAgenda(ds) {
+  if (WIDE.matches || S.view !== 'calendar' || S.calMode !== 'month' || S.calSel !== ds || sheetOpen || !modalLayer.hidden) return;
+  const ag = $('.agenda'), day = document.querySelector(`#cal-body [data-date="${ds}"]`);
+  if (!ag || !day) return;
+  const a = ag.getBoundingClientRect(), top = $('.topbar')?.getBoundingClientRect().bottom || 0;
+  const end = $('.tabbar')?.getBoundingClientRect().top || innerHeight;
+  // Quer gehalten passt nicht beides ins Bild: dann zählt die Liste
+  const down = a.top + Math.min(a.height, 230) - end;
+  const dy = innerHeight < 500 ? Math.min(a.top - Math.max(0, top) - 8, down) : Math.min(down, day.getBoundingClientRect().top - Math.max(0, top) - 8);
+  if (dy > 4) scrollBy({ top: dy, behavior: reduceMotion() ? 'auto' : 'smooth' });
+}
+
 // Ausgewählter Tag im Kalender (wie beim iPhone-Kalender): steht unter dem Monat als Liste
 const calSel = () => S.calSel || (S.calSel = todayIso());
 
@@ -1102,7 +1127,7 @@ const moreToggle = (key, open, n) => `<button type="button" class="more-toggle${
 const OPEN_MAX = 6, NOTES_MAX = 5;
 
 // Reiter im Notizen-Tab. Der zuletzt gewählte bleibt pro Profil gemerkt.
-const NOTE_TABS = [['all', 'Alle'], ['task', 'Aufgaben'], ['event', 'Termine'], ['special', 'Besondere Tage'], ['note', 'Notizen']];
+const NOTE_TABS = [['all', 'Alle'], ['task', 'Aufgaben'], ['event', 'Termine'], ['special', 'Besondere Tage'], ['note', 'Nur Notizen']];
 // Dahinter je Vorlage ein eigener Reiter
 const noteTabs = () => [...NOTE_TABS, ...tplList().map(t => [`t-${t.id}`, t.name, t])];
 const notesTab = () => { const t = store.get(`hk.notesTab.${S.profile.id}`, 'all'); return noteTabs().some(x => x[0] === t) ? t : 'all'; };
@@ -1156,7 +1181,7 @@ function notesHTML() {
   const ntBtn = ([k, t, tp]) => `<button role="tab" id="ntab-${k}" aria-controls="ntab-pane" data-action="notes-tab" data-t="${k}" aria-selected="${k === tab}"${k === tab ? '' : ' tabindex="-1"'}>${tp ? `<span class="nt-ic nt-tpl" style="--c:${colorOf(tp.color)}" aria-hidden="true">${ICON_TPL}</span>${esc(t)}` : `${k === 'all' ? '' : `<span class="nt-ic" aria-hidden="true">${TYPE_ICON[k]}</span>`}${T(t)}`}</button>`;
   const [allTab, ...restTabs] = noteTabs();
   const tabs = `<div class="ntabs-row"><div class="ntabs" role="tablist" aria-label="${T('Was anzeigen')}">${ntBtn(allTab)}<div class="ntabs-sc">${restTabs.map(ntBtn).join('')}</div></div>
-    <button type="button" class="icon-btn nt-gear" data-action="tpl-manage" aria-label="${T('Vorlagen verwalten')}" title="${T('Vorlagen verwalten')}">${ICON_GEAR}<span class="nt-gear-l" aria-hidden="true">${T('Vorlagen verwalten')}</span></button></div>`;
+    <button type="button" class="icon-btn nt-gear" data-action="tpl-manage" aria-label="${T('Vorlagen verwalten')}" title="${T('Vorlagen verwalten')}">${ICON_GEAR}<span class="nt-gear-l" aria-hidden="true">${T('Vorlagen verwalten')}</span><span class="nt-gear-s" aria-hidden="true">${T('Vorlagen')}</span></button></div>`;
   const tp = tab.startsWith('t-') ? tplById(tab.slice(2)) : null;
   // Am Desktop stehen die Reiter als Seitenleiste links (wie die Kalenderliste bei Apple und Google)
   return `<div class="notes-grid">${tabs}<div class="ntab-pane" id="ntab-pane" role="tabpanel" aria-labelledby="ntab-${tab}">${tp ? tplTabHTML(tp) : tab === 'special' ? specialTabHTML() : tab === 'note' ? noteTabHTML() : notesListHTML(tab === 'all' ? null : tab)}</div></div>`;
@@ -1366,7 +1391,9 @@ function kindSeg(range = false, recur = false) {
 function readSpan(fd) {
   const date = fd.get('date');
   if (!date) return { error: T('Wähle zuerst ein Datum.') };
-  if (fd.get('kind') !== 'range') return { date, end: null };
+  if (fd.get('kind') !== 'range') return yearOdd(date) ? { error: yearOdd(date) } : { date, end: null };
+  const odd = yearOdd(date) || yearOdd(fd.get('end'));
+  if (odd) return { error: odd };
   const end = fd.get('end');
   if (!end) return { error: T('Wähle, bis wann der Zeitraum geht.') };
   if (end < date) return { error: T('Das Ende liegt vor dem Start.') };
@@ -1524,7 +1551,7 @@ function renderDayTasksInner(el) {
       const t = timeOf(e);
       return `<li class="drow ${statusClass(e)}" style="--c:${colorOf(n.color)}" data-row="${e.id}">
         ${checkBtn(e, `${esc(n.title)}: `)}
-        <button class="d-title" data-action="entry-edit" data-id="${e.id}" aria-label="${T(viewFirst(e) ? '{n} ansehen' : '{n} bearbeiten', { n: esc(n.title) + (t ? `, ${fmtTime(t)}` : '') })}"><i class="sw"></i><span class="d-name">${t ? `<span class="d-time">${fmtTime(t)}</span>` : ''}${esc(n.title)}${isRange(e) ? `<small class="d-span">${fmtSpan(e)}, ${T('Tag {a} von {b}', { a: dayDiff(ds, e.date) + 1, b: spanDays(e) })}${n.pause ? T(' · Wiederholungen pausiert') : ''}</small>` : ''}${locLine(e.loc)}</span>${detailsBadge(e)}${repE(n, e) ? `<span class="rep-ic" title="${T('Wiederkehrend')}">${ICON_REPEAT}<span class="sr">${T('wiederkehrend')}</span></span>` : ''}</button>
+        <button class="d-title" data-action="entry-edit" data-id="${e.id}" aria-label="${T(viewFirst(e) ? '{n} ansehen' : '{n} bearbeiten', { n: esc(n.title) + (t ? `, ${fmtTime(t)}` : '') })}"><i class="sw"></i><span class="d-name">${t ? `<span class="d-time">${fmtTime(t)}</span>` : ''}${esc(n.title)}${isRange(e) ? `<small class="d-span">${rtimeOf(e) ? fmtSpanFull(e) : fmtSpan(e)}, ${T('Tag {a} von {b}', { a: dayDiff(ds, e.date) + 1, b: spanDays(e) })}${n.pause ? T(' · Wiederholungen pausiert') : ''}</small>` : ''}${locLine(e.loc)}</span>${detailsBadge(e)}${repE(n, e) ? `<span class="rep-ic" title="${T('Wiederkehrend')}">${ICON_REPEAT}<span class="sr">${T('wiederkehrend')}</span></span>` : ''}</button>
         <span class="tag">${statusLabel(e)}</span>
         ${joinBtn(n)}
         ${e.virtual ? '' : locBtn(e, n.title)}
@@ -1588,9 +1615,16 @@ function renderDayPlan() {
   const ds = S.selected;
   const list = entriesForDay(ds);
   const name = e => noteById(e.noteId).title;
-  const untimed = list.filter(e => !timeOf(e)).sort((a, b) => name(a).localeCompare(name(b), 'de'));
-  const timed = list.filter(e => timeOf(e)).map(e => {
-    const t = timeOf(e), a = minOf(t.from);
+  // Zeitraum mit Uhrzeit: am ersten Tag ab dem Beginn, am letzten bis zum Ende im Stundenraster
+  const seg = e => {
+    const rt = rtimeOf(e);
+    if (!rt) return timeOf(e);
+    if (ds === e.date) return { from: rt.from, to: '24:00', label: T('ab {t}', { t: rt.from }) };
+    return ds === e.end && rt.to > '00:00' ? { from: '00:00', to: rt.to, label: T('bis {t}', { t: rt.to }) } : null;
+  };
+  const untimed = list.filter(e => !seg(e)).sort((a, b) => name(a).localeCompare(name(b), 'de'));
+  const timed = list.filter(seg).map(e => {
+    const t = seg(e), a = minOf(t.from);
     const b = t.to ? minOf(t.to) : Math.min(a + 60, 1440);
     return { e, t, a, b, vb: Math.max(b, a + 38) };
   }).sort((x, y) => x.a - y.a || y.b - x.b);
@@ -1626,7 +1660,7 @@ function renderDayPlan() {
           const n = noteById(it.e.noteId);
           const h = Math.max(((it.b - it.a) / 60) * HOUR_PX - 2, 20);
           // Spät am Abend (z. B. 23:45) nicht unten aus dem Raster ragen
-          return `<button class="dp-ev ${statusClass(it.e)}${h < 30 ? ' short' : ''}" data-action="plan-open" data-id="${it.e.id}" data-from="${it.t.from}" style="--c:${colorOf(n.color)};top:${Math.min((it.a / 60) * HOUR_PX + 1, 24 * HOUR_PX - h - 1)}px;height:${h}px;left:calc(52px + (100% - 56px) * ${it.col} / ${it.n});width:calc((100% - 56px) / ${it.n} - 3px)" aria-label="${esc([n.title, fmtTime(it.t), statusLabel(it.e)].filter(Boolean).join(', '))}. ${T('Bearbeiten')}"><b>${esc(n.title)}${detailsBadge(it.e)}</b><small>${fmtTime(it.t)}</small></button>`;
+          return `<button class="dp-ev ${statusClass(it.e)}${h < 30 ? ' short' : ''}" data-action="plan-open" data-id="${it.e.id}" data-from="${it.t.from}" style="--c:${colorOf(n.color)};top:${Math.min((it.a / 60) * HOUR_PX + 1, 24 * HOUR_PX - h - 1)}px;height:${h}px;left:calc(52px + (100% - 56px) * ${it.col} / ${it.n});width:calc((100% - 56px) / ${it.n} - 3px)" aria-label="${esc([n.title, it.t.label || fmtTime(it.t), statusLabel(it.e)].filter(Boolean).join(', '))}. ${T('Bearbeiten')}"><b>${esc(n.title)}${detailsBadge(it.e)}</b><small>${it.t.label || fmtTime(it.t)}</small></button>`;
         }).join('')}
       </div>
     </div>
@@ -1777,8 +1811,12 @@ async function saveDiaryText(ds, text) {
   const old = diaryRecord(ds);
   const rec = { ...old, text, updatedAt: Date.now(), ...(text !== old.text ? { textAt: Date.now() } : {}) };
   S.diary.set(ds, rec);
-  await DB.put('diary', rec);
   const ind = $('#saved-ind');
+  try { await DB.put('diary', rec); } catch (err) {
+    if (ind && S.selected === ds) ind.textContent = T('Nicht gespeichert');
+    toast(saveErrorText(err, T('Das Tagebuch')));
+    return;
+  }
   if (ind && S.selected === ds) ind.innerHTML = `${ICON.check}${T('Gespeichert')}`;
   renderView();
 }
@@ -1805,7 +1843,7 @@ document.addEventListener('input', e => {
 async function changeMediaCount(ds, delta) {
   const rec = diaryRecord(ds);
   const ta = $('#diary-text');
-  const text = ta && S.selected === ds ? ta.value : rec.text;
+  const text = ta && ta.dataset.day === ds ? ta.value : rec.text;
   const next = { ...rec, text, mediaCount: Math.max(0, (rec.mediaCount || 0) + delta), updatedAt: Date.now(), ...(text !== rec.text ? { textAt: Date.now() } : {}) };
   S.diary.set(ds, next);
   await DB.put('diary', next);
@@ -1983,7 +2021,7 @@ function recurInput(form, box) {
 async function applyDayRecur(n, r = dayRecurInput()) {
   if (!r) return;
   const today = todayIso(), from = r.start > today ? r.start : today;
-  if (n.recur && sameRecur(r, n.recur) && JSON.stringify(r.time || null) === JSON.stringify(n.recur.time || null)) {
+  if (n.recur && sameRecur(r, n.recur) && eq(r.time, n.recur.time)) {
     toast(T('„{n}“ wiederholt sich schon so: {r}', { n: n.title, r: recurText(n.recur) }));
     return;
   }
@@ -2539,7 +2577,7 @@ function readRecur(fd) {
 // Prüft eine Uhrzeit aus zwei Feldern. Leer ist erlaubt (ohne Uhrzeit).
 function timeError(from, to) {
   if (to && !from) return 'Gib zuerst an, ab wann der Termin ist.';
-  if (from && to && to <= from) return 'Das Ende liegt vor dem Beginn. Termine über Mitternacht gehen nicht.';
+  if (from && to && to <= from) return 'Das Ende liegt vor dem Beginn.';
   return '';
 }
 
@@ -2590,6 +2628,8 @@ async function saveNoteEdit(id, fd) {
   const { born, error } = readBorn(fd);
   if (ty === 'special' && error) return error;
   let r = readRecur(fd);
+  // Das Ende am nächsten Tag steht nicht im Formular: behalten, solange der Beginn gleich bleibt
+  if (r?.time && !r.time.to && n.recur?.time?.over && r.time.from === n.recur.time.from) r.time.over = n.recur.time.over;
   if (ty === 'special') {
     // Besonderer Tag: immer jedes Jahr am selben Tag, ganztägig
     const sd = fd.get('sdate');
@@ -2769,7 +2809,7 @@ function npDraftSave() {
   const f = npForm();
   if (!NP || !f || !S.profile || NP.closing) return;
   if (!npDirty()) { store.del(npDraftKey()); return; }
-  store.set(npDraftKey(), { at: Date.now(), noteId: NP.noteId, entryId: NP.entryId, entryDate: NP.entryDate, type: NP.type, date: NP.date, pairs: [...new FormData(f)].filter(([, v]) => typeof v === 'string') });
+  store.set(npDraftKey(), { at: Date.now(), noteId: NP.noteId, entryId: NP.entryId, entryDate: NP.entryDate, type: NP.type, date: NP.date, open: f.classList.contains('fd-open'), loc: NP.pendingLoc || null, share: !!NP.pendingShare, tpl: NP.tpl || null, pairs: [...new FormData(f)].filter(([, v]) => typeof v === 'string') });
 }
 function npDraftDrop() { clearTimeout(npDraftT); if (S.profile) store.del(npDraftKey()); }
 ['input', 'change'].forEach(t => document.addEventListener(t, ev => {
@@ -2787,6 +2827,10 @@ function npDraftRestore() {
   if (!modalLayer.hidden) closeModal();
   openNotePage({ noteId: d.noteId, entryId: d.entryId, date: d.date, type: d.type });
   if (!NP) return;
+  if (d.open || d.loc || d.share || d.tpl) {
+    Object.assign(NP, { fdOpen: !!d.open, pendingLoc: d.loc || null, pendingShare: !!d.share, tpl: tplById(d.tpl)?.id || null });
+    renderNotePage({ fresh: true });
+  }
   restoreForm(npForm(), d.pairs);
   npDraftSave();
   toast(T('Entwurf wiederhergestellt'));
@@ -2802,6 +2846,7 @@ function dupEntry(e) {
 
 function openNotePage({ noteId = null, entryId = null, date = null, type = null, time = null, tpl = null, dup = null } = {}) {
   flushDetails();
+  if (!$('.toast-undo')) hideToast(); // „… angelegt“ verdeckt sonst das Namensfeld
   let e = entryId ? entryById(entryId, noteId) : null;
   if (!e && noteId && noteById(noteId)) e = npDefaultEntry(noteById(noteId));
   const ret = document.activeElement;
@@ -2823,7 +2868,7 @@ function retSelector(el) {
   return `[data-action="${a}"]${el.dataset.id ? `[data-id="${CSS.escape(el.dataset.id)}"]` : ''}${el.dataset.date ? `[data-date="${el.dataset.date}"]` : ''}`;
 }
 
-async function closeNotePage({ ask = true, fromPop = false } = {}) {
+async function closeNotePage({ ask = true, fromPop = false, keep: keepDraft = false } = {}) {
   if (!NP || NP.closing) return;
   let undo = null;
   // Bestehender Eintrag: beim Schließen automatisch speichern (mit Rückgängig), statt nach Verwerfen zu fragen
@@ -2857,7 +2902,7 @@ async function closeNotePage({ ask = true, fromPop = false } = {}) {
     if (!drop) return;
   }
   flushDetails();
-  npDraftDrop();
+  if (keepDraft) { clearTimeout(npDraftT); npDraftSave(); } else npDraftDrop();
   const { ret, retSel } = NP;
   NP = null;
   pageLayer.classList.remove('in');
@@ -3077,6 +3122,7 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
     </div>
   </div>`;
   const f = npForm();
+  remindSync();
   // Neue Notiz aus einem Tag: das Datum ist schon eingetragen
   // Datum offen, wenn es gewählt wurde, der Tag es vorgibt oder ein Ort ein Datum braucht
   if (!n && (NP.fdOpen || NP.date || NP.pendingLoc)) f.classList.add('fd-open');
@@ -3154,6 +3200,7 @@ function readEvWhen(fd) {
   const date = fd.get('edate') || '', end0 = fd.get('eend') || date, all = fd.get('eall') === 'on';
   const from = all ? '' : fd.get('efrom') || '', to = all ? '' : fd.get('eto') || '';
   if (!isDay(date)) return { error: T('Wähle zuerst ein Datum.'), sel: '[name=edate]' };
+  if (yearOdd(date) || yearOdd(end0)) return { error: yearOdd(date) || yearOdd(end0), sel: yearOdd(date) ? '[name=edate]' : '[name=eend]' };
   if (!isDay(end0) || end0 < date) return { error: T('Das Ende liegt vor dem Start.'), sel: '[name=eend]' };
   if (to && !from) return { error: T('Gib zuerst an, ab wann der Termin ist.'), sel: '[name=efrom]' };
   const range = end0 > date;
@@ -3176,7 +3223,17 @@ async function saveNotePageNow(f) {
   const fd = new FormData(f);
   if (!f.dataset.id && fd.get('ntype') === 'note' && !f.classList.contains('fd-open')) { fd.delete('date'); fd.delete('end'); fd.delete('efrom'); fd.delete('eto'); }
   const err = $('.np-err', pageLayer);
-  const fail = (msg, sel) => { err.textContent = T(msg); if (sel) f.querySelector(sel)?.focus(); else err.scrollIntoView({ block: 'nearest' }); };
+  // Die Seite kann inzwischen neu gezeichnet sein: Meldung und Feld immer frisch suchen
+  const fail = (msg, sel) => {
+    const box = $('.np-err', pageLayer) || err, el = sel && (npForm() || f).querySelector(sel);
+    box.id = 'np-err';
+    box.textContent = T(msg);
+    if (!el) { box.scrollIntoView({ block: 'nearest' }); return; }
+    el.setAttribute('aria-invalid', 'true');
+    el.setAttribute('aria-describedby', 'np-err');
+    el.addEventListener('input', () => { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); }, { once: true });
+    el.focus();
+  };
   err.textContent = '';
   const id = f.dataset.id || null;
   let n = id ? noteById(id) : null;
@@ -3227,6 +3284,8 @@ async function saveNotePageNow(f) {
       const rr = readRecur(fd);
       // Termin mit Wiederholung: die Uhrzeit oben gilt für alle Termine
       if (rr && !validTime(rr.time) && firstDay && validTime({ from, to })) rr.time = validTime({ from, to });
+      // Beginn und Ende an verschiedenen Tagen (Nachtschicht): alle Termine beginnen zur gleichen Zeit, enden am nächsten Tag
+      if (rr && !validTime(rr.time) && newRt) rr.time = validTime({ from: newRt.from, to: null, over: dayDiff(readSpan(fd).end || fd.get('date'), fd.get('date')) === 1 ? newRt.to : null });
       n = await createNote(title, fd.get('color'), rr, fd.get('pause') === 'on', newType);
     }
     const tx = newType === 'note' || tpl ? String(fd.get('ntext') || '').slice(0, DETAILS_MAX) : '';
@@ -3274,7 +3333,10 @@ async function saveNotePageNow(f) {
   if (vDate && S.entries.some(x => x.noteId === e.noteId && x.date === newDate)) return fail('An diesem Tag ist dieser Eintrag schon eingetragen.', '[name=edate]');
   if (!noteChanged && !timeChanged && !dateChanged && !vDate && !whenChanged) { NP.ok = true; NP.same = true; if (!NP.closing) toast(T('Nichts geändert')); return; }
   let scope = null;
-  if (vDate || vTime) {
+  // Auch ein schon gespeicherter Termin der laufenden Serie (z. B. der erste): fragen wie bei Apple und Google
+  const rFut = !!e && !e.virtual && (noteRO || !!readRecur(fd)) && !isRange(e) && e.date >= todayIso() && !!n.recur && ruleFor(n, e.date) === n.recur && occursRaw(n.recur, e.date)
+    && !(evW && when.end) && (whenChanged || dateChanged || timeChanged);
+  if (vDate || vTime || rFut) {
     if (noteRO) return fail('Diesen Eintrag kann nur {n} ändern.'.replace('{n}', n.shared?.owner || ''));
     const one = typeOf(n) === 'task' ? 'Nur diese Aufgabe' : 'Nur dieser Termin';
     scope = await confirmDialog({ title: 'Wiederholung ändern', text: T('Die Änderung nur am {d} oder für alle kommenden ab diesem Tag?', { d: fmtShort(e.date) }), ok: one, extra: 'Alle kommenden', danger: false });
@@ -3287,12 +3349,19 @@ async function saveNotePageNow(f) {
     if (r && r !== 'today') return fail(r);
     if (r === 'today') msg = 'Gespeichert. Die geänderte Wiederholung gilt ab heute, frühere Termine bleiben, wie sie waren.';
   }
-  if (scope) {
+  if (scope && rFut) {
+    const d = evW ? when.date : dateChanged ? newDate : e.date, t = evW ? when.time : timeChanged ? validTime({ from, to }) : timeOf(e);
+    if (scope === 'extra') {
+      const r = await moveOccurrence(n.id, e.date, { all: true, date: d !== e.date ? d : null, time: eq(t, timeOf(e)) ? undefined : t });
+      if (r?.error) { renderNotePage(); return fail(r.error); }
+    }
+  } else if (scope) {
     const r = await moveOccurrence(n.id, e.date, { all: scope === 'extra', date: vDate ? newDate : null, time: vTime ? validTime({ from, to }) : undefined });
     if (r?.error) { renderNotePage(); return fail(r.error); }
     NP.entryId = r.id; NP.entryDate = r.date;
     msg = vDate ? T('Auf {d} verschoben', { d: fmtShort(r.date) }) : 'Änderungen gespeichert';
-  } else if (timeChanged) {
+  }
+  if (timeChanged && !(scope && !rFut)) {
     // Der Termin kann sich durch die geänderte Notiz verschoben haben: frisch holen
     const cur = entryById(NP.entryId, NP.noteId, NP.entryDate);
     const ok = cur && await setEntryTime(cur.id, validTime({ from, to }), { quiet: true });
@@ -3305,8 +3374,8 @@ async function saveNotePageNow(f) {
     const cur = S.entries.find(x => x.id === e.id);
     if (cur) {
       const nn = noteById(cur.noteId);
-      if (cur.date !== when.date && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
-        nn.recur.skips = [...(nn.recur.skips || []), cur.date];
+      if (cur.date !== when.date && scope !== 'extra' && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
+        setSkip(nn, cur.date, true);
         await DB.put('notes', nn);
       }
       const moved = cur.date !== when.date;
@@ -3326,8 +3395,8 @@ async function saveNotePageNow(f) {
     if (cur) {
       // Kommt der alte Tag aus der Wiederholung, wird er übersprungen, sonst taucht er wieder auf
       const nn = noteById(cur.noteId);
-      if (nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
-        nn.recur.skips = [...(nn.recur.skips || []), cur.date];
+      if (scope !== 'extra' && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
+        setSkip(nn, cur.date, true);
         await DB.put('notes', nn);
       }
       cur.date = newDate;
@@ -3366,6 +3435,20 @@ function remindField(n) {
     </select>
     <small class="help remind-help">${esc(remindHelp())}</small></div>`;
 }
+// Ohne Uhrzeit wird um 9:00 erinnert: Minuten vorher ergeben dann keinen Sinn
+function remindSync() {
+  const f = npForm(), s = $('.remind-sel', pageLayer);
+  if (!f || !s) return;
+  const type = f.querySelector('[name=ntype]:checked')?.value || f.querySelector('[name=ntype]')?.value || NP?.type;
+  const all = type === 'special' || ['allday', 'eall'].some(k => f.querySelector(`[name=${k}]`)?.checked);
+  s.querySelectorAll('option').forEach(o => {
+    const m = Number(o.value);
+    if (o.value === '') return;
+    if (m === 0) o.textContent = T(all ? 'Am selben Tag um 9:00' : 'Zur Startzeit');
+    else if (m < 1440) o.hidden = o.disabled = all && !o.selected;
+  });
+}
+document.addEventListener('change', ev => { if (ev.target.closest?.('#page-layer')) remindSync(); });
 async function setRemind(noteId, min) {
   const m = remindMap();
   if (Number.isInteger(min)) m[noteId] = min; else delete m[noteId];
@@ -3388,6 +3471,8 @@ function remindAt(x, min) {
   const d = parse(x.date);
   if (t) {
     const st = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(t.from.slice(0, 2)), Number(t.from.slice(3))).getTime();
+    // Ganze Tage nach dem Kalender, sonst liegt die Erinnerung über die Zeitumstellung eine Stunde daneben
+    if (min >= 1440 && min % 1440 === 0) { const w = new Date(st); w.setDate(w.getDate() - min / 1440); return { at: w.getTime(), until: st + 30 * 60000, t }; }
     return { at: st - min * 60000, until: st + 30 * 60000, t };
   }
   return { at: new Date(d.getFullYear(), d.getMonth(), d.getDate() - Math.floor(min / 1440), 9, 0).getTime(), until: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59).getTime(), t: null };
@@ -3477,11 +3562,11 @@ const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')
 let pushT = null;
 function pushSoon(pid, list) {
   clearTimeout(pushT);
-  pushT = setTimeout(() => pushSync(pid, list).catch(e => { console.warn('Push', e); store.set(`hk.pushErrAt.${pid}`, Date.now()); }), 1500);
+  pushT = setTimeout(() => pushSync(pid, list).catch(e => { console.warn('Push', e); if (e?.status === 404) store.set(`hk.pushErrAt.${pid}`, Date.now()); }), 1500);
 }
 async function pushSync(pid, list) {
   if (!pushOn() || !notifyOk() || S.profile?.id !== pid) return;
-  // Server ohne Push (Migration fehlt) oder kein Netz: höchstens alle 6 Stunden erneut versuchen
+  // Server ohne Push (Migration fehlt): höchstens alle 6 Stunden erneut versuchen. Netzfehler sperren nicht.
   if (Date.now() - (store.get(`hk.pushErrAt.${pid}`, 0) || 0) < 6 * 3600e3) return;
   const reg = await navigator.serviceWorker.getRegistration();
   if (!reg?.pushManager) return;
@@ -3605,7 +3690,15 @@ async function enterProfile(p) {
 
 /* ---------- Beim Start: was heute noch ansteht ---------- */
 const todayPopDone = new Set(); // pro Profil einmal je App-Start
-const todayPopOn = (p = S.profile) => store.get(`hk.todayPop.${p.id}`, true) !== false;
+// Gilt auf allen Geräten: steht mit eigenem Zeitstempel am Profil. Ohne diesen zählt noch die alte Einstellung dieses Geräts.
+const todayPopOn = (p = S.profile) => (p.todayAt ? p.today !== false : store.get(`hk.todayPop.${p.id}`, true) !== false);
+async function setTodayPop(on) {
+  const p = S.profile;
+  p.today = on;
+  p.todayAt = Math.max(Date.now(), (p.todayAt || 0) + 1);
+  store.del(`hk.todayPop.${p.id}`);
+  await DB.put('profiles', p);
+}
 // Offene Einträge von heute, ohne schon vorbeie Uhrzeiten; Besondere Tage zuerst, dann nach Uhrzeit
 function todayLeft() {
   const now = new Date(), hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
@@ -3624,7 +3717,12 @@ function overdueList() {
 // Ist heute nichts mehr offen: was als Nächstes kommt (wie Apples „Als Nächstes“)
 function nextUp() {
   const t = todayIso();
-  return [...S.entries.filter(e => e.date > t && eStatus(e) === 'planned'), ...recurringOpen().filter(e => e.date > t)]
+  // Auch Serien, deren heutiger Termin schon vorbei ist: das nächste Vorkommen ab morgen
+  const series = S.notes.filter(n => n.recur).map(n => {
+    for (let d = t, i = 0; i < 60 && (d = nextOccNote(n, d)); i++) { const v = virtualFor(n, d); if (v) return v; }
+    return null;
+  }).filter(Boolean);
+  return [...S.entries.filter(e => e.date > t && eStatus(e) === 'planned'), ...series]
     .filter(e => noteById(e.noteId))
     .sort((a, b) => a.date.localeCompare(b.date) || byTime(a, b))[0] || null;
 }
@@ -3663,7 +3761,7 @@ function todayPopup(tries = 0, first = null) {
   // Fokus auf die Überschrift: Screenreader lesen sie vor, am Handy ist kein Eintrag scheinbar ausgewählt
   const h = $('#tp-title', modalLayer); h.tabIndex = -1; h.focus({ preventScroll: true });
   $('#tp-show', modalLayer)?.addEventListener('change', ev => {
-    if (ev.target.checked) store.del(`hk.todayPop.${S.profile.id}`); else store.set(`hk.todayPop.${S.profile.id}`, false);
+    setTodayPop(ev.target.checked);
     toast(ev.target.checked ? 'Wird beim Öffnen der App gezeigt' : 'Wird nicht mehr gezeigt. Du kannst es in den Einstellungen wieder einschalten.');
   });
 }
@@ -3820,7 +3918,7 @@ async function lockNow() {
   S.diaryOpen = false;
   if (typeof cloudFlush === 'function') cloudFlush();
   await stopRec();
-  if (!pageLayer.hidden) await closeNotePage({ ask: false });
+  if (!pageLayer.hidden) await closeNotePage({ ask: false, keep: true });
   closeSheet();
   closeModal();
   S.lockTarget = S.profile;
@@ -3897,7 +3995,7 @@ function profileMenu(tab = S.menuTab || 'settings') {
   $('#hol-on')?.addEventListener('change', ev => setHol({ off: !ev.target.checked }));
   $('#hol-legal')?.addEventListener('change', ev => setHol({ legal: ev.target.checked }));
   $('#hol-state')?.addEventListener('change', ev => setHol({ s: ev.target.value }));
-  $('#today-pop')?.addEventListener('change', ev => { if (ev.target.checked) store.del(`hk.todayPop.${p.id}`); else store.set(`hk.todayPop.${p.id}`, false); });
+  $('#today-pop')?.addEventListener('change', ev => setTodayPop(ev.target.checked));
   $('#maps-app')?.addEventListener('change', ev => {
     const m = MAPS_APPS.some(([k]) => k === ev.target.value) ? ev.target.value : 'auto';
     if (m === 'auto') store.del('hk.maps'); else store.set('hk.maps', m);
@@ -4019,10 +4117,20 @@ async function editProfile() {
 }
 
 async function removeProfile(p, { undo }) {
+  // Ein laufender Abgleich darf nicht mitten hinein schreiben
+  leaving.add(p.id);
+  while (cloudBusy) await cloudBusy.catch(() => {});
   const snap = undo ? await DB.snapshotProfile(p.id) : null;
-  await DB.del('profiles', p.id); // zuerst das Profil, damit nie ein leeres Profil übrig bleibt
-  await DB.replaceProfileData(p.id);
+  // Auch die Anmeldung (und den Schlüssel der Verschlüsselung) von diesem Gerät nehmen, nicht nur die Daten
+  const keys = [acctKey(p.id), tombKey(p.id), pcfgKey(p.id), shareKey(p.id), bellKey(p.id), `hk.npDraft.${p.id}`, `hk.subs.${p.id}`];
+  const saved = keys.map(k => [k, store.get(k, null)]), session = acct(p.id);
+  if (session && typeof pushOff === 'function') await pushOff(p.id).catch(() => {});
+  // Ohne Gelöscht-Markierungen: Vom Gerät genommen heißt nicht im Konto gelöscht
+  await rawBulk('profiles', { del: [p.id] }); // zuerst das Profil, damit nie ein leeres Profil übrig bleibt
+  await rawReplace(p.id);
   store.del('hk.lastProfile');
+  keys.forEach(k => store.del(k));
+  leaving.delete(p.id);
   store.del(`hk.pin.${p.id}`);
   setStay(p.id, false);
   store.del(`hk.diaryLock.${p.id}`);
@@ -4031,10 +4139,11 @@ async function removeProfile(p, { undo }) {
   await loadProfiles();
   S.screen = 'profiles';
   render();
-  const gmGone = () => (typeof gmWipe === 'function' ? gmWipe(p.id) : null);
+  const gmGone = () => { if (session) acctEnd(session); return typeof gmWipe === 'function' ? gmWipe(p.id) : null; };
   toast(T('Profil „{n}“ gelöscht', { n: p.name }), snap && (async () => {
-    await DB.put('profiles', p);
-    await DB.replaceProfileData(p.id, snap);
+    await rawPut('profiles', p);
+    await rawReplace(p.id, snap);
+    for (const [k, v] of saved) if (v !== null) store.set(k, v);
     await loadProfiles();
     if (S.screen === 'profiles') render();
   }), gmGone);
@@ -4056,20 +4165,24 @@ async function deleteProfile() {
 }
 
 async function forgotPin() {
-  const p = S.lockTarget;
+  const p = S.lockTarget, a = typeof acct === 'function' && acct(p.id);
   const ok = await confirmDialog({
     title: 'PIN vergessen?',
-    text: `${T('Ohne PIN lässt sich „{n}“ nicht mehr öffnen. Du kannst das Profil nur löschen und neu anlegen. Alle Daten dieses Profils gehen dabei verloren. Direkt danach kannst du das Löschen noch rückgängig machen.', { n: p.name })} ${typeof pCloud === 'function' && pCloud(p.id)?.enabled ? T('Die Online-Sicherung bleibt erhalten. Zurückholen bringt aber auch die alte PIN zurück.') : T('Hast du ein Backup gespeichert, kannst du es im neuen Profil über „Backup-Datei wiederherstellen“ zurückholen.')}`,
-    ok: 'Profil löschen',
+    text: a ? T('Deine Daten liegen auch in deinem Konto. Zum Anmelden brauchst du aber dieselbe PIN, auch auf anderen Geräten. Probier deshalb zuerst weiter, ob sie dir einfällt. Du kannst „{n}“ von diesem Gerät nehmen: Das Konto bleibt bestehen, und mit {h} und deiner PIN meldest du dich wieder an. Was noch nicht abgeglichen ist, wird vorher noch hochgeladen, wenn du online bist.', { n: p.name, h: a.login || a.handle }) : `${T('Ohne PIN lässt sich „{n}“ nicht mehr öffnen. Du kannst das Profil nur löschen und neu anlegen. Alle Daten dieses Profils gehen dabei verloren. Direkt danach kannst du das Löschen noch rückgängig machen.', { n: p.name })} ${typeof pCloud === 'function' && pCloud(p.id)?.enabled ? T('Die Online-Sicherung bleibt erhalten. Zurückholen bringt aber auch die alte PIN zurück.') : T('Hast du ein Backup gespeichert, kannst du es im neuen Profil über „Backup-Datei wiederherstellen“ zurückholen.')}`,
+    ok: a ? 'Von diesem Gerät nehmen' : 'Profil löschen',
   });
   if (!ok) return;
+  if (a && navigator.onLine) {
+    toast('Wird noch abgeglichen …');
+    await Promise.race([cloudSync(p.id).catch(() => {}), new Promise(r => setTimeout(r, 8000))]);
+  }
   await removeProfile(p, { undo: true });
 }
 
 /* ---------- Export als Kalender-Datei (.ics) ---------- */
 // Termine, Aufgaben und besondere Tage für Google und Apple Kalender. Wiederholungen werden als Serie (RRULE) gespeichert,
 // geänderte oder verschobene Vorkommen als eigene Einträge (an ihrem alten Tag ausgenommen).
-const icsEsc = t => String(t || '').replace(/\\/g, '\\\\').replace(/;/g, '\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+const icsEsc = t => String(t || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
 // Zeilen höchstens 75 Bytes lang (Regel des Formats), Fortsetzung mit Leerzeichen
 function icsFold(line) {
   const enc = new TextEncoder(), out = [];
@@ -4084,7 +4197,7 @@ function icsFold(line) {
 }
 const icsDay = ds => ds.replace(/-/g, '');
 // Wiederholregel der App als RRULE; Monatstage über 28 fallen wie in der App auf den letzten Tag kurzer Monate
-function icsRRule(r) {
+function icsRRule(r, timed = false) {
   const p = [`FREQ=${{ daily: 'DAILY', weekly: 'WEEKLY', monthly: 'MONTHLY', yearly: 'YEARLY' }[r.freq]}`];
   if (r.interval > 1) p.push(`INTERVAL=${r.interval}`);
   const st = parse(r.anchor || r.start), md = st.getDate();
@@ -4092,7 +4205,8 @@ function icsRRule(r) {
   if (r.freq === 'weekly') p.push(`BYDAY=${[...r.days].sort().map(i => ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'][i]).join(',')}`, 'WKST=MO');
   if (r.freq === 'monthly') p.push(mday);
   if (r.freq === 'yearly') p.push(`BYMONTH=${st.getMonth() + 1}`, mday);
-  if (r.until) p.push(`UNTIL=${icsDay(r.until)}T235959Z`);
+  // Ganztägig: reines Datum; mit Uhrzeit: Ende des letzten Tages in UTC (so verlangt es das Format)
+  if (r.until) p.push(`UNTIL=${timed ? new Date(parse(r.until).getFullYear(), parse(r.until).getMonth(), parse(r.until).getDate(), 23, 59, 59).toISOString().replace(/[-:]|\.\d+/g, '') : icsDay(r.until)}`);
   return `RRULE:${p.join(';')}`;
 }
 function icsBuild(from, to) {
@@ -4117,6 +4231,8 @@ function icsBuild(from, to) {
       days.add(e.date);
       if (!seen.has(e.id)) single.push(e);
     }
+    // Im Urlaub ausgesetzte Tage stehen auch im anderen Kalender nicht
+    if (typeOf(noteById(nid)) !== 'special') for (let d = parse(first.date); iso(d) <= to; d = addDays(d, 1)) if (occursRaw(r, iso(d)) && isPaused(iso(d))) days.add(iso(d));
     ex.set(nid, [...days].sort());
   }
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin';
@@ -4135,7 +4251,7 @@ function icsBuild(from, to) {
     L.push('BEGIN:VEVENT', `UID:${uid.replace(/[^\w-]/g, '-')}@haushalt-kalender`, `DTSTAMP:${stamp}`);
     const timed = t && !isRange(e), rt = rtimeOf(e);
     if (rt && !rule) L.push(`DTSTART;TZID=${tz}:${icsDay(e.date)}T${hm(rt.from)}`, `DTEND;TZID=${tz}:${icsDay(e.end)}T${hm(rt.to || '23:59')}`);
-    else if (timed) L.push(`DTSTART;TZID=${tz}:${icsDay(e.date)}T${hm(t.from)}`, `DTEND;TZID=${tz}:${icsDay(e.date)}T${hm(endOf(t))}`);
+    else if (timed) L.push(`DTSTART;TZID=${tz}:${icsDay(e.date)}T${hm(t.from)}`, `DTEND;TZID=${tz}:${icsDay(t.over ? iso(addDays(parse(e.date), 1)) : e.date)}T${hm(t.over || endOf(t))}`);
     else L.push(`DTSTART;VALUE=DATE:${icsDay(e.date)}`, `DTEND;VALUE=DATE:${icsDay(iso(addDays(parse(isRange(e) ? e.end : e.date), 1)))}`);
     if (rule) {
       L.push(rule);
@@ -4148,7 +4264,7 @@ function icsBuild(from, to) {
     if (e.loc?.name) L.push(`LOCATION:${icsEsc(e.loc.name)}`, `GEO:${e.loc.lat.toFixed(6)};${e.loc.lon.toFixed(6)}`);
     L.push('END:VEVENT');
   };
-  for (const [nid, first] of series) ev(first, `serie-${nid}`, icsRRule(noteById(nid).recur), ex.get(nid));
+  for (const [nid, first] of series) ev(first, `serie-${nid}`, icsRRule(noteById(nid).recur, !!timeOf(first)), ex.get(nid));
   for (const e of single) ev(e, e.id);
   L.push('END:VCALENDAR');
   return { text: L.map(icsFold).join('\r\n') + '\r\n', count };
@@ -4318,23 +4434,26 @@ async function importBackup(file) {
   const when = data.exportedAt ? new Date(data.exportedAt).toLocaleDateString(LOC()) : T('unbekannt');
   // Ein Backup „Nur Text“ enthält keine Fotos und Sprachmemos: Die vorhandenen bleiben dann erhalten
   const keepMedia = data.textOnly === true || !(data.media || []).length;
+  const sharedNow = (typeof acct === 'function' && acct(p.id)) ? new Set([...S.notes, ...S.entries].map(x => x.share?.id || x.shared?.id || (typeof x.shared === 'string' ? x.shared : null)).filter(Boolean)).size : 0;
   const ok = await confirmDialog({
     title: 'Backup wiederherstellen?',
-    text: T(keepMedia ? 'Backup vom {d} mit {c} Notizen. Alle aktuellen Daten von „{n}“ werden dadurch ersetzt, deine Fotos und Sprachmemos bleiben erhalten. Direkt danach kannst du das noch rückgängig machen.' : 'Backup vom {d} mit {c} Notizen. Alle aktuellen Daten von „{n}“ werden dadurch ersetzt. Direkt danach kannst du das noch rückgängig machen.', { d: when, c: data.notes.length, n: p.name }),
+    text: T(keepMedia ? 'Backup vom {d} mit {c} Notizen. Alle aktuellen Daten von „{n}“ werden dadurch ersetzt, deine Fotos und Sprachmemos bleiben erhalten. Direkt danach kannst du das noch rückgängig machen.' : 'Backup vom {d} mit {c} Notizen. Alle aktuellen Daten von „{n}“ werden dadurch ersetzt. Direkt danach kannst du das noch rückgängig machen.', { d: when, c: data.notes.length, n: p.name })
+      + (sharedNow ? ' ' + (sharedNow === 1 ? T('Achtung: Ein geteilter Termin wird dabei für die anderen abgesagt oder verlassen.') : T('Achtung: {n} geteilte Termine werden dabei für die anderen abgesagt oder verlassen.', { n: sharedNow })) : ''),
     ok: 'Daten ersetzen',
   });
   if (!ok) return;
   const noteMap = new Map();
-  const notes = data.notes.map(n => { const id = uid(); noteMap.set(n.id, id); return { id, profileId: p.id, title: String(n.title || 'Ohne Namen').slice(0, 60), color: COLORS.some(c => c[0] === n.color) ? n.color : nextColor(), recur: validRecur(n.recur), recurPast: (Array.isArray(n.recurPast) ? n.recurPast.map(validRecur).filter(Boolean) : []), ...(n.pause === true ? { pause: true } : {}), ...(TYPES.includes(n.type) ? { type: n.type } : {}), ...(typeof n.text === 'string' && n.text.trim() ? { text: n.text.slice(0, DETAILS_MAX) } : {}), ...(Number.isInteger(n.born) && n.born >= 1900 && n.born <= new Date().getFullYear() ? { born: n.born } : {}), ...(validLink(n.link) ? { link: validLink(n.link) } : {}), ...(typeof validWho === 'function' && validWho(n.who) ? { who: validWho(n.who) } : {}), createdAt: n.createdAt || Date.now() }; });
+  const notes = data.notes.map(n => { const id = uid(); noteMap.set(n.id, id); return { id, profileId: p.id, title: cutStr(n.title || 'Ohne Namen', 60), color: COLORS.some(c => c[0] === n.color) ? n.color : nextColor(), recur: validRecur(n.recur), recurPast: (Array.isArray(n.recurPast) ? n.recurPast.map(validRecur).filter(Boolean) : []), ...(n.pause === true ? { pause: true } : {}), ...(TYPES.includes(n.type) ? { type: n.type } : {}), ...(typeof n.text === 'string' && n.text.trim() ? { text: n.text.slice(0, DETAILS_MAX) } : {}), ...(Number.isInteger(n.born) && n.born >= 1900 && n.born <= new Date().getFullYear() ? { born: n.born } : {}), ...(validLink(n.link) ? { link: validLink(n.link) } : {}), ...(typeof validWho === 'function' && validWho(n.who) ? { who: validWho(n.who) } : {}), ...(typeof n.tpl === 'string' ? { tpl: n.tpl.slice(0, 80) } : {}), createdAt: n.createdAt || Date.now() }; });
   const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
-  const entries = data.entries.filter(e => noteMap.has(e.noteId) && isDate(e.date)).map(e => ({ id: uid(), profileId: p.id, noteId: noteMap.get(e.noteId), date: e.date, ...(isDate(e.end) && e.end > e.date ? { end: e.end } : {}), ...(validLoc(e.loc) ? { loc: validLoc(e.loc) } : {}), ...(!(isDate(e.end) && e.end > e.date) && validTime(e.time) ? { time: validTime(e.time), timeAt: e.timeAt || Date.now() } : {}), status: e.status === 'planned' ? 'planned' : 'done', ...(e.occ === true ? { occ: true } : {}), ...(typeof e.details === 'string' && e.details.trim() ? { details: e.details.slice(0, DETAILS_MAX), detailsAt: e.detailsAt || Date.now() } : {}), createdAt: e.createdAt || Date.now() }));
-  const diary = (data.diary || []).filter(d => isDate(d.date)).map(d => ({ id: `${p.id}|${d.date}`, profileId: p.id, date: d.date, text: String(d.text || ''), ...(validLoc(d.loc) ? { loc: validLoc(d.loc) } : {}), mediaCount: 0, updatedAt: d.updatedAt || Date.now() }));
+  const entries = data.entries.filter(e => noteMap.has(e.noteId) && isDate(e.date)).map(e => ({ id: uid(), profileId: p.id, noteId: noteMap.get(e.noteId), date: e.date, ...(isDate(e.end) && e.end > e.date ? { end: e.end } : {}), ...(validLoc(e.loc) ? { loc: validLoc(e.loc) } : {}), ...(!(isDate(e.end) && e.end > e.date) && validTime(e.time) ? { time: validTime(e.time), timeAt: e.timeAt || Date.now() } : {}), ...(isDate(e.end) && rtimeOf(e) ? { rtime: rtimeOf(e) } : {}), status: e.status === 'planned' ? 'planned' : 'done', ...(e.occ === true ? { occ: true } : {}), ...(typeof e.details === 'string' && e.details.trim() ? { details: e.details.slice(0, DETAILS_MAX), detailsAt: e.detailsAt || Date.now() } : {}), createdAt: e.createdAt || Date.now() }));
+  const diary = (data.diary || []).filter(d => isDate(d.date)).map(d => ({ id: `${p.id}|${d.date}`, profileId: p.id, date: d.date, text: String(d.text || ''), ...(validLoc(d.loc) ? { loc: validLoc(d.loc) } : {}), mediaCount: 0, updatedAt: Date.now(), textAt: Date.now(), locAt: Date.now() }));
   const diaryMap = new Map(diary.map(d => [d.date, d]));
   const media = [];
+  let unread = 0;
   for (const m of data.media || []) {
     if (!isDate(m.date) || typeof m.data !== 'string' || !m.data.startsWith('data:')) continue;
     let blob;
-    try { blob = await (await fetch(m.data)).blob(); } catch { continue; }
+    try { blob = await (await fetch(m.data)).blob(); } catch { unread++; continue; }
     media.push({ id: uid(), profileId: p.id, date: m.date, type: m.type === 'audio' ? 'audio' : 'photo', blob, mime: blob.type, duration: m.duration || 0, createdAt: m.createdAt || Date.now() });
     if (!diaryMap.has(m.date)) { const d = { id: `${p.id}|${m.date}`, profileId: p.id, date: m.date, text: '', mediaCount: 0, updatedAt: Date.now() }; diary.push(d); diaryMap.set(m.date, d); }
     diaryMap.get(m.date).mediaCount++;
@@ -4364,7 +4483,7 @@ async function importBackup(file) {
   }
   await loadProfileData();
   render();
-  toast('Backup wiederhergestellt', async () => {
+  toast(T('Backup wiederhergestellt') + (unread ? '. ' + (unread === 1 ? T('Ein Foto oder Sprachmemo ließ sich nicht laden.') : T('{n} Fotos oder Sprachmemos ließen sich nicht laden.', { n: unread })) : ''), async () => {
     await DB.replaceProfileData(p.id, before);
     // Rückgängig als neue Änderung speichern, damit es auch auf dem anderen Gerät ankommt
     if (travelIn) {
@@ -4414,7 +4533,7 @@ function icsGuide() {
         </ol>
       </section>
       <p class="help">${T('Andere Kalender wie Outlook gehen auch, wenn sie eine .ics-Datei exportieren.')}</p>
-      <p class="help">${T('Vergangene Termine kommen als erledigt, kommende als geplant. Wiederholungen (täglich, wöchentlich, monatlich) bleiben Wiederholungen. Andere, etwa jährliche, kommen als einzelne Termine für das nächste Jahr. Ein Ort steht danach in den Details. Was schon da ist, wird nicht doppelt eingetragen.')}</p>
+      <p class="help">${T('Vergangene Termine kommen als erledigt, kommende als geplant. Übliche Wiederholungen bleiben Wiederholungen. Andere, etwa „jeden 2. Dienstag“, kommen als einzelne Termine für das nächste Jahr. Ein Ort steht danach in den Details. Was schon da ist, wird nicht doppelt eingetragen.')}</p>
       <button class="btn primary block" data-action="ics-pick">${T('Datei auswählen')}</button>
     </div>`, { page: true });
 }
@@ -4456,33 +4575,85 @@ function icsTzOffset(ms, tz) {
   } catch { return null; }
 }
 
-// → { date: 'JJJJ-MM-TT', time: 'HH:MM' oder null } in der Zeit dieses Geräts
-function icsDate(val, params = {}) {
+// Zeitzonen, die in der Datei selbst beschrieben sind (VTIMEZONE; Outlook schreibt eigene Namen) → { Name: ms => Abstand zu UTC }
+function icsZones(lines) {
+  const out = {};
+  let id = null, obs = [], o = null;
+  const off = v => { const m = /^([+-])(\d{2})(\d{2})/.exec(v); return m ? (m[1] === '-' ? -1 : 1) * (m[2] * 60 + +m[3]) * 60000 : 0; };
+  for (const l of lines) {
+    const i = l.indexOf(':'), k = l.slice(0, i).split(';')[0].toUpperCase(), v = l.slice(i + 1).trim();
+    if (k === 'BEGIN' && v === 'VTIMEZONE') { id = ''; obs = []; }
+    else if (id === null) continue;
+    else if (k === 'TZID') id = v.replace(/^"|"$/g, '');
+    else if (k === 'BEGIN') o = { to: 0, at: 0, rule: null };
+    else if (k === 'TZOFFSETTO' && o) o.to = off(v);
+    else if (k === 'DTSTART' && o) { const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/.exec(v); if (m) { o.at = Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]); o.day = (m[4] * 60 + +m[5]) * 60000; } }
+    else if (k === 'RRULE' && o) { const r = icsRuleParts(v), m = /^([+-]?\d)([A-Z]{2})$/.exec(r.BYDAY || ''); if (r.BYMONTH && m) o.rule = { m: r.BYMONTH - 1, n: +m[1], wd: ICS_WD[m[2]] }; }
+    else if (k === 'END' && v === 'VTIMEZONE') {
+      const list = obs;
+      if (id && list.length) out[id] = ms => {
+        let best = null, at = -Infinity;
+        const y = new Date(ms).getUTCFullYear();
+        for (const x of list) {
+          const starts = !x.rule ? [x.at] : [y - 1, y].map(yy => {
+            const { m, n, wd } = x.rule;
+            if (n > 0) { const f = new Date(Date.UTC(yy, m, 1)); return Date.UTC(yy, m, 1 + (wd - wdIdxU(f) + 7) % 7 + (n - 1) * 7) + (x.day || 0); }
+            const e = new Date(Date.UTC(yy, m + 1, 0));
+            return Date.UTC(yy, m, e.getUTCDate() - (wdIdxU(e) - wd + 7) % 7 + (n + 1) * 7) + (x.day || 0);
+          });
+          for (const st of starts) if (st <= ms && st > at) { at = st; best = x; }
+        }
+        return (best || list[0]).to;
+      };
+      id = null;
+    } else if (k === 'END' && o) { obs.push(o); o = null; }
+  }
+  return out;
+}
+const wdIdxU = d => (d.getUTCDay() + 6) % 7;
+
+// → { date: 'JJJJ-MM-TT', time: 'HH:MM' oder null } in der Zeit dieses Geräts; raw = Tag, wie er in der Datei steht
+function icsDate(val, params = {}, zones = {}) {
   const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})\d{0,2}(Z)?)?$/.exec(String(val).trim());
   if (!m) return null;
-  const [, y, mo, d, h, mi, z] = m;
-  if (h === undefined || params.VALUE === 'DATE') return { date: `${y}-${mo}-${d}`, time: null };
+  const [, y, mo, d, h, mi, z] = m, raw = `${y}-${mo}-${d}`;
+  if (h === undefined || params.VALUE === 'DATE') return { date: raw, time: null, raw };
   let ms = Date.UTC(+y, mo - 1, +d, +h, +mi);
   if (!z) {
-    const off = params.TZID ? icsTzOffset(ms, params.TZID) : null;
+    let off = params.TZID ? icsTzOffset(ms, params.TZID) : null;
+    if (off !== null) off = icsTzOffset(ms - off, params.TZID);
+    else if (zones[params.TZID]) off = zones[params.TZID](ms);
     // Ohne (bekannte) Zeitzone: Uhrzeit so übernehmen, wie sie dasteht
-    if (off === null) return { date: `${y}-${mo}-${d}`, time: `${h}:${mi}` };
+    if (off === null) return { date: raw, time: `${h}:${mi}`, raw };
     ms -= off;
   }
   const t = new Date(ms);
-  return { date: iso(t), time: `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` };
+  return { date: iso(t), time: `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`, raw };
+}
+
+// Dauer statt Ende (DURATION:PT1H30M, P3D): Beginn + Dauer
+function icsPlus(st, val) {
+  const m = /^\+?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:\d+S)?)?$/.exec(String(val).trim().toUpperCase());
+  if (!m || !st) return null;
+  const days = (m[1] || 0) * 7 + +(m[2] || 0), min = (m[3] || 0) * 60 + +(m[4] || 0);
+  if (!st.time) return { date: iso(addDays(parse(st.date), days)), time: null };
+  const d = addDays(parse(st.date), days), all = minOf(st.time) + min;
+  return { date: iso(addDays(d, Math.floor(all / 1440))), time: fromMin(all % 1440) };
 }
 
 function parseIcs(text, fallbackName) {
   const cal = { name: '', events: [] };
   let ev = null, depth = 0;
-  for (const line of text.replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n')) {
-    const m = /^([A-Za-z0-9-]+)((?:;[^:]*)?):(.*)$/.exec(line);
+  const lines = text.replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n');
+  const zones = icsZones(lines);
+  for (const line of lines) {
+    // Werte in Anführungszeichen dürfen Doppelpunkt und Strichpunkt enthalten (Outlook: TZID="(UTC+01:00) Amsterdam, Berlin")
+    const m = /^([A-Za-z0-9-]+)((?:;[^=;:]+=(?:"[^"]*"|[^;:"]*))*)\s*:(.*)$/.exec(line);
     if (!m) continue;
     const key = m[1].toUpperCase(), val = m[3], params = {};
-    m[2].split(';').slice(1).forEach(x => { const i = x.indexOf('='); if (i > 0) params[x.slice(0, i).toUpperCase()] = x.slice(i + 1).replace(/^"|"$/g, ''); });
-    if (key === 'BEGIN') { if (!ev && val.toUpperCase() === 'VEVENT') { ev = { exdates: [] }; depth = 0; } else if (ev) depth++; continue; }
-    if (key === 'END') { if (ev) { if (depth) depth--; else if (val.toUpperCase() === 'VEVENT') { cal.events.push(ev); ev = null; } } continue; }
+    for (const x of m[2].matchAll(/;([^=;:]+)=("[^"]*"|[^;:"]*)/g)) params[x[1].toUpperCase()] = x[2].replace(/^"|"$/g, '');
+    if (key === 'BEGIN') { if (!ev && val.toUpperCase() === 'VEVENT') { ev = { exdates: [], rdates: [] }; depth = 0; } else if (ev) depth++; continue; }
+    if (key === 'END') { if (ev) { if (depth) depth--; else if (val.toUpperCase() === 'VEVENT') { if (!ev.end && ev.dur) ev.end = icsPlus(ev.start, ev.dur); cal.events.push(ev); ev = null; } } continue; }
     if (!ev) { if (key === 'X-WR-CALNAME') cal.name = icsText(val); continue; }
     if (depth) continue;   // Erinnerungen (VALARM) im Termin
     if (key === 'SUMMARY') ev.title = icsText(val);
@@ -4491,10 +4662,11 @@ function parseIcs(text, fallbackName) {
     else if (key === 'UID') ev.uid = val.trim();
     else if (key === 'STATUS') ev.status = val.trim().toUpperCase();
     else if (key === 'RRULE') ev.rrule = val.trim();
-    else if (key === 'DTSTART') ev.start = icsDate(val, params);
-    else if (key === 'DTEND') ev.end = icsDate(val, params);
-    else if (key === 'RECURRENCE-ID') ev.recId = icsDate(val, params);
-    else if (key === 'EXDATE') val.split(',').forEach(x => { const d = icsDate(x, params); if (d) ev.exdates.push(d.date); });
+    else if (key === 'DTSTART') ev.start = icsDate(val, params, zones);
+    else if (key === 'DTEND') ev.end = icsDate(val, params, zones);
+    else if (key === 'DURATION') ev.dur = val;
+    else if (key === 'RECURRENCE-ID') ev.recId = icsDate(val, params, zones);
+    else if (key === 'EXDATE' || key === 'RDATE') val.split(',').forEach(x => { const d = icsDate(x.split('/')[0], params, zones); if (d) ev[key === 'EXDATE' ? 'exdates' : 'rdates'].push(d.date); });
   }
   cal.name = cal.name || fallbackName || T('Kalender');
   return cal;
@@ -4503,49 +4675,108 @@ function parseIcs(text, fallbackName) {
 const icsRuleParts = rrule => Object.fromEntries(rrule.split(';').map(x => x.split('=')).filter(x => x[0]).map(([k, v]) => [k.toUpperCase(), (v || '').toUpperCase()]));
 
 // RRULE → Wiederholung der App, oder null, wenn die App sie so nicht kennt
-function icsRule(rrule, start) {
+function icsRule(rrule, ev) {
+  const start = ev.start.raw, shift = dayDiff(ev.start.date, ev.start.raw);
   const r = icsRuleParts(rrule);
   const freq = { DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly' }[r.FREQ];
   const interval = Number(r.INTERVAL || 1);
+  // „Am 31., in kurzen Monaten am letzten Tag“: so schreibt der eigene Export Tage über 28 (BYMONTHDAY=28,…,31;BYSETPOS=-1)
+  const md = String(r.BYMONTHDAY || '').split(',').map(Number);
+  const lastDay = r.BYSETPOS === '-1' && (freq === 'monthly' || freq === 'yearly') && md.length > 1 && md.every((x, i) => x === 28 + i) ? md[md.length - 1] : 0;
   const sameMonth = r.BYMONTH && freq === 'yearly' && Number(r.BYMONTH) === Number(start.slice(5, 7));
-  if (!freq || !(interval >= 1 && interval <= 4) || r.BYSETPOS || (r.BYMONTH && !sameMonth) || r.BYYEARDAY || r.BYWEEKNO) return null;
+  if (!freq || !(interval >= 1 && interval <= 4) || (r.BYSETPOS && !lastDay) || (r.BYMONTH && !sameMonth) || r.BYYEARDAY || r.BYWEEKNO) return null;
   let days = [];
   if (r.BYDAY) {
     const codes = r.BYDAY.split(',');
     if (freq !== 'weekly' || codes.some(c => !(c in ICS_WD))) return null;
     days = codes.map(c => ICS_WD[c]);
   } else if (freq === 'weekly') days = [wdIdx(parse(start))];
-  if (r.BYMONTHDAY && ((freq !== 'monthly' && freq !== 'yearly') || Number(r.BYMONTHDAY) !== Number(start.slice(8)))) return null;
-  const rule = { freq, interval, days, start, anchor: start, until: r.UNTIL ? icsDate(r.UNTIL)?.date || null : null, skips: [] };
+  if (r.BYMONTHDAY && !lastDay && ((freq !== 'monthly' && freq !== 'yearly') || Number(r.BYMONTHDAY) !== Number(start.slice(8)))) return null;
+  // Beginnt die Serie in einem kurzen Monat, zurück zum letzten Monat im selben Takt, der den Tag hat
+  let anchor = start;
+  if (lastDay) {
+    const st = parse(start), step = interval * (freq === 'yearly' ? 12 : 1);
+    for (let i = 0; i < 48; i++) {
+      const y = st.getFullYear(), m = st.getMonth() - i * step, last = new Date(y, m + 1, 0).getDate();
+      if (last >= lastDay) { anchor = iso(new Date(y, m, lastDay)); break; }
+    }
+  }
+  // Andere Zeitzone: Hier fällt der Termin auf den Tag davor oder danach, die Wochentage wandern mit
+  if (shift && (freq === 'monthly' || freq === 'yearly' || (days.length > 1 && interval > 1))) return null;
+  days = days.map(d => (d + shift + 7) % 7);
+  const rule = { freq, interval, days, start: ev.start.date, anchor: shift ? ev.start.date : anchor, until: icsUntil(r, ev), skips: [] };
   if (r.COUNT) icsCountUntil(rule, d => occursRaw(rule, d), Number(r.COUNT));
   return rule;
 }
 
 function icsCountUntil(rule, hit, count) {
+  // Reicht die Serie über zehn Jahre hinaus, gilt sie als unbegrenzt (sonst rechnet eine präparierte Datei ewig)
+  const end = addDays(new Date(), 3653);
   let d = parse(rule.start);
-  for (let i = 0; i < 40000 && count > 0; i++, d = addDays(d, 1)) if (hit(iso(d)) && --count === 0) rule.until = iso(d);
+  if (rule.start < '1900') return;
+  for (; d < end && count > 0; d = addDays(d, 1)) if (hit(iso(d)) && --count === 0) rule.until = iso(d);
 }
 
-// Serien, die die App nicht kennt: jährlich und „jeden 2. Dienstag im Monat“ als einzelne Tage, sonst null
-function icsExpand(rrule, start, from, to) {
-  const r = icsRuleParts(rrule), st = parse(start), interval = Number(r.INTERVAL || 1) || 1;
-  let hit = null;
-  if (r.FREQ === 'YEARLY' && !r.BYDAY && !r.BYSETPOS) hit = ds => { const d = parse(ds); return d.getMonth() === st.getMonth() && d.getDate() === st.getDate() && (d.getFullYear() - st.getFullYear()) % interval === 0; };
-  const nth = r.FREQ === 'MONTHLY' && /^(-?[1-5])(MO|TU|WE|TH|FR|SA|SU)$/.exec(r.BYDAY || '');
-  if (nth && !r.BYSETPOS) {
-    const n = Number(nth[1]), wd = ICS_WD[nth[2]];
-    hit = ds => {
-      const d = parse(ds), months = (d.getFullYear() - st.getFullYear()) * 12 + d.getMonth() - st.getMonth();
-      if (months % interval || wdIdx(d) !== wd) return false;
-      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-      return n > 0 ? Math.ceil(d.getDate() / 7) === n : d.getDate() + 7 > last;
-    };
-  }
+// Letzter Tag der Serie in der Zeit dieses Geräts. Endet sie vor der Uhrzeit des Termins, zählt der Tag nicht mehr mit.
+function icsUntil(r, ev) {
+  const u = r.UNTIL && icsDate(r.UNTIL);
+  if (!u) return null;
+  if (!ev.start.time) return u.raw;
+  return u.time && u.time < ev.start.time ? iso(addDays(parse(u.date), -1)) : u.date;
+}
+
+// Prüft für einen Tag (in der Zeitzone der Datei), ob die Serie ihn trifft; null, wenn die Regel unbekannt ist
+function icsHit(r, start) {
+  const st = parse(start), int = Number(r.INTERVAL || 1) || 1, F = r.FREQ;
+  if (!['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].includes(F) || r.BYYEARDAY || r.BYWEEKNO || /,/.test(`${r.BYHOUR || ''}${r.BYMINUTE || ''}`)) return null;
+  const nums = v => (v ? v.split(',').map(Number) : null);
+  const months = nums(r.BYMONTH), mdays = nums(r.BYMONTHDAY), pos = nums(r.BYSETPOS);
+  const byday = r.BYDAY ? r.BYDAY.split(',').map(c => { const m = /^([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)$/.exec(c); return m && { n: Number(m[1] || 0), wd: ICS_WD[m[2]] }; }) : null;
+  if (byday?.includes(null) || [months, mdays, pos].some(l => l?.some(x => !Number.isInteger(x)))) return null;
+  const match = d => {
+    const y = d.getFullYear(), m = d.getMonth(), dom = d.getDate(), last = new Date(y, m + 1, 0).getDate();
+    if (months && !months.includes(m + 1)) return false;
+    if (mdays && !mdays.some(x => (x > 0 ? dom === x : dom === last + 1 + x))) return false;
+    if (byday && !byday.some(({ n, wd }) => {
+      if (wdIdx(d) !== wd) return false;
+      if (!n || F === 'DAILY' || F === 'WEEKLY') return true;
+      const inYear = F === 'YEARLY' && !months, i = inYear ? dayDiff(iso(d), `${y}-01-01`) + 1 : dom, len = inYear ? dayDiff(`${y}-12-31`, `${y}-01-01`) + 1 : last;
+      return n > 0 ? Math.ceil(i / 7) === n : Math.ceil((len - i + 1) / 7) === -n;
+    })) return false;
+    if (mdays || byday || F === 'DAILY') return true;
+    if (F === 'WEEKLY') return wdIdx(d) === wdIdx(st);
+    return dom === st.getDate() && (F === 'MONTHLY' || !!months || m === st.getMonth());
+  };
+  const period = d => (F === 'DAILY' ? dayDiff(iso(d), start) : F === 'WEEKLY' ? Math.round((startOfWeek(d) - startOfWeek(st)) / (7 * 864e5))
+    : F === 'MONTHLY' ? (d.getFullYear() - st.getFullYear()) * 12 + d.getMonth() - st.getMonth() : d.getFullYear() - st.getFullYear());
+  const sets = new Map();
+  const nth = (d, p) => {
+    if (!sets.has(p)) {
+      const a = F === 'WEEKLY' ? startOfWeek(d) : F === 'MONTHLY' ? new Date(d.getFullYear(), d.getMonth(), 1) : F === 'YEARLY' ? new Date(d.getFullYear(), 0, 1) : d, l = [];
+      for (let x = a; period(x) === p; x = addDays(x, 1)) if (match(x)) l.push(iso(x));
+      sets.set(p, l);
+    }
+    const l = sets.get(p), i = l.indexOf(iso(d));
+    return pos.some(x => (x > 0 ? i === x - 1 : i === l.length + x));
+  };
+  return ds => {
+    if (ds === start) return true;
+    const d = parse(ds), p = period(d);
+    return p % int === 0 && match(d) && (!pos || nth(d, p));
+  };
+}
+
+// Serien, die die App nicht als Wiederholung kennt (werktags, alle 6 Wochen, „jeden 2. Dienstag“ …): als einzelne Tage, sonst null
+function icsExpand(rrule, ev, from, to) {
+  const r = icsRuleParts(rrule), start = ev.start.raw, shift = dayDiff(ev.start.date, start), hit = icsHit(r, start);
   if (!hit) return null;
-  const rule = { start, until: r.UNTIL ? icsDate(r.UNTIL)?.date || null : null };
+  const move = (ds, n) => (n ? iso(addDays(parse(ds), n)) : ds);
+  const rule = { start, until: null };
+  const u = icsUntil(r, ev);
+  if (u) rule.until = move(u, -shift);
   if (r.COUNT) icsCountUntil(rule, hit, Number(r.COUNT));
-  const out = [];
-  for (let d = parse(start > from ? start : from); iso(d) <= to && (!rule.until || iso(d) <= rule.until); d = addDays(d, 1)) if (hit(iso(d))) out.push(iso(d));
+  const out = [], a = move(from, -shift), z = move(to, -shift);
+  for (let d = parse(start > a ? start : a); iso(d) <= z && (!rule.until || iso(d) <= rule.until); d = addDays(d, 1)) if (hit(iso(d))) out.push(move(iso(d), shift));
   return out;
 }
 
@@ -4559,21 +4790,33 @@ function icsItems(cal) {
   const items = [];
   for (const ev of cal.events) {
     if (!ev.start || ev.status === 'CANCELLED') continue;
-    const title = (ev.title || T('Ohne Titel')).slice(0, 60);
-    const details = [ev.desc, ev.loc && T('Ort: {o}', { o: ev.loc })].filter(Boolean).join('\n\n').slice(0, DETAILS_MAX);
+    const title = cutStr(ev.title || T('Ohne Titel'), 60);
+    const details = cutStr([ev.desc, ev.loc && T('Ort: {o}', { o: ev.loc })].filter(Boolean).join('\n\n'), DETAILS_MAX);
     const time = ev.start.time ? validTime({ from: ev.start.time, to: ev.end?.date === ev.start.date ? ev.end.time : null }) : null;
     // Ganztägig: DTEND ist der Tag nach dem letzten Tag
     let end = null;
     if (!ev.start.time && ev.end && !ev.end.time) { const last = iso(addDays(parse(ev.end.date), -1)); if (last > ev.start.date) end = last; }
     const base = { title, time, details };
-    const skips = new Set([...ev.exdates, ...(moved.get(ev.uid) || [])]);
-    if (ev.rrule && !ev.recId) {
-      const rule = !end && icsRule(ev.rrule, ev.start.date);
-      if (rule) { items.push({ ...base, rule, skips }); continue; }
-      const dates = icsExpand(ev.rrule, ev.start.date, from, to);
-      if (dates) { dates.filter(d => !skips.has(d)).forEach(date => items.push({ ...base, date })); continue; }
+    const len = d => iso(addDays(parse(d), dayDiff(end, ev.start.date)));
+    // Mit Uhrzeit über Mitternacht oder mehrere Tage
+    let rtime = null, over = null;
+    if (ev.start.time && ev.end?.time && ev.end.date > ev.start.date) {
+      const next = ev.end.date === iso(addDays(parse(ev.start.date), 1));
+      if (ev.end.time === '00:00' && next) base.time = validTime({ from: ev.start.time, to: '23:59' });
+      else { end = ev.end.date; rtime = { from: ev.start.time, to: ev.end.time }; if (next) over = validTime({ from: ev.start.time, to: null, over: ev.end.time }); }
     }
-    items.push({ ...base, date: ev.start.date, end });
+    const one = date => ({ ...base, date, end: end ? len(date) : null, ...(rtime ? { rtime, time: null } : {}) });
+    const skips = new Set([...ev.exdates, ...(moved.get(ev.uid) || [])]);
+    const extra = ev.recId ? [] : ev.rdates.filter(d => d >= from && d <= to);
+    if (ev.rrule && !ev.recId) {
+      const rule = (!end || over?.over) && icsRule(ev.rrule, ev);
+      if (rule) { items.push({ ...base, ...(over ? { time: over } : {}), rule, skips }, ...extra.map(one)); continue; }
+      const dates = icsExpand(ev.rrule, ev, from, to);
+      if (dates) { [...new Set([...dates, ...extra])].filter(d => !skips.has(d)).forEach(date => items.push(one(date))); continue; }
+      items.push({ ...one(ev.start.date), cut: true });
+      continue;
+    }
+    [...new Set([ev.start.date, ...extra])].filter(d => !skips.has(d) || ev.recId).forEach(date => items.push(one(date)));
   }
   return items;
 }
@@ -4605,12 +4848,14 @@ async function importIcsFile(file) {
   });
   if (!fd) return;
   const items = fd.getAll('cal').flatMap(i => sets[i].items);
+  const cut = items.filter(x => x.cut).length;
   const made = await applyIcs(items);
   refreshAll();
   const msg = [
     made.entries.length === 1 ? T('1 Termin übernommen') : T('{e} Termine übernommen', { e: made.entries.length }),
     made.series ? (made.series === 1 ? T('1 Wiederholung') : T('{s} Wiederholungen', { s: made.series })) : '',
     made.dup ? T('{d} schon vorhanden', { d: made.dup }) : '',
+    cut ? T(cut === 1 ? 'Eine Wiederholung kennt die App nicht, davon steht nur der erste Termin drin' : '{n} Wiederholungen kennt die App nicht, davon steht nur der erste Termin drin', { n: cut }) : '',
   ].filter(Boolean).join(' · ');
   toast(msg, async () => {
     for (const e of made.entries) await DB.del('entries', e.id);
@@ -4632,10 +4877,10 @@ async function applyIcs(items) {
     if (!n) { n = await createNote(title, nextColor()); byTitle.set(title.toLowerCase(), n); made.notes.push(n); }
     return n;
   };
-  const addOne = async (n, date, end, time, details) => {
+  const addOne = async (n, date, end, time, details, rtime = null) => {
     if (clashOf(n.id, date, end, time) || (!end && virtualFor(n, date))) { made.dup++; return; }
     const e = { id: uid(), profileId: S.profile.id, noteId: n.id, date, status: !end && date < today ? 'done' : 'planned', createdAt: Date.now() };
-    if (end) e.end = end;
+    if (end) { e.end = end; if (rtime) e.rtime = rtime; }
     else if (time) { e.time = time; e.timeAt = Date.now(); }
     if (details) { e.details = details; e.detailsAt = Date.now(); }
     await DB.put('entries', e);
@@ -4644,13 +4889,15 @@ async function applyIcs(items) {
   };
   for (const it of items) {
     const n = await noteFor(it.title);
-    if (!it.rule) { await addOne(n, it.date, it.end, it.time, it.details); continue; }
+    // Beschreibung und Ort einer Serie gelten für alle Termine: an der neuen Notiz ablegen
+    if (it.rule && it.details && made.notes.includes(n) && !n.text) { n.text = it.details; await DB.put('notes', n); }
+    if (!it.rule) { await addOne(n, it.date, it.end, it.time, it.details, it.rtime); continue; }
     const r = it.rule;
     // Jährlich (z. B. Geburtstag) in einer neuen Notiz: ein besonderer Tag mit „Jedes Jahr“, ohne vergangene Einträge
     if (r.freq === 'yearly' && made.notes.includes(n) && !n.recur && !(r.until && r.until < today)) {
       // Ein jährlicher Termin mit Uhrzeit läuft erst ab heute (sonst wären frühere Jahre überfällig)
       n.recur = { ...r, start: it.time && r.start < today ? today : r.start, skips: [...it.skips].sort(), ...(it.time ? { time: it.time } : {}) };
-      n.type = it.time ? 'event' : SPECIAL_WORDS.test(n.title) ? 'special' : 'task';
+      n.type = it.time || !SPECIAL_WORDS.test(n.title) ? 'event' : 'special';
       n.typed = true;
       await DB.put('notes', n);
       made.series++;
@@ -4670,10 +4917,10 @@ async function applyIcs(items) {
       await each(today, ahead, d => addOne(n, d, null, it.time, it.details));
     }
   }
-  // Neue Notizen mit Uhrzeit sind Termine
+  // Was aus einem Kalender kommt, ist ein Termin (nichts zum Abhaken), außer Geburtstagen und Jahrestagen
   for (const n of made.notes) {
     if (n.typed) { delete n.typed; await DB.put('notes', n); continue; }
-    const t = autoType(n);
+    const t = autoType(n) === 'special' ? 'special' : 'event';
     if (t !== n.type) { n.type = t; await DB.put('notes', n); }
   }
   return made;
@@ -4863,7 +5110,7 @@ async function setDiaryLoc(ds, loc) {
   const rec = diaryRecord(ds);
   const ta = $('#diary-text');
   const before = rec.loc || null;
-  const text = ta && S.selected === ds ? ta.value : rec.text;
+  const text = ta && ta.dataset.day === ds ? ta.value : rec.text;
   // Eigene Zeitstempel für Text und Ort: Ändert ein zweites Gerät gleichzeitig das andere Feld, bleibt beides erhalten
   const next = { ...rec, text, updatedAt: Date.now(), locAt: Date.now(), ...(text !== rec.text ? { textAt: Date.now() } : {}) };
   if (loc) next.loc = loc; else delete next.loc;
@@ -5981,7 +6228,14 @@ function toast(msg, undo, later) {
       toast('Wiederhergestellt');
     }, { once: true });
   }
-  toastTimer = setTimeout(() => { toastGone(el); flushToastLater(); }, undo ? 10000 : 3500);
+  toastRun(() => { toastGone(el); flushToastLater(); }, undo ? 10000 : 3500);
+}
+// Solange der Knopf in der Meldung den Fokus oder die Maus hat, bleibt sie stehen
+let toastEnd = null;
+function toastRun(fn, ms) { toastEnd = { fn, ms }; clearTimeout(toastTimer); toastTimer = setTimeout(fn, ms); }
+for (const [on, off] of [['focusin', 'focusout'], ['pointerenter', 'pointerleave']]) {
+  $('#toast').addEventListener(on, () => { if ($('.toast-undo')) clearTimeout(toastTimer); });
+  $('#toast').addEventListener(off, () => { if ($('#toast').classList.contains('show') && $('.toast-undo') && toastEnd) toastRun(toastEnd.fn, toastEnd.ms); });
 }
 
 // Meldung mit einem Knopf (z. B. „Öffnen“)
@@ -5993,7 +6247,7 @@ function toastAct(msg, label, fn) {
   el.innerHTML = `<span>${esc(msg)}</span><button class="toast-undo">${T(label)}</button>`;
   el.classList.add('show');
   $('.toast-undo', el).addEventListener('click', () => { toastGone(el); fn(); }, { once: true });
-  toastTimer = setTimeout(() => toastGone(el), 9000);
+  toastRun(() => toastGone(el), 9000);
 }
 // Ausblenden und danach leeren, damit „Rückgängig“ nicht per Tab oder Screenreader nachwirkt
 let toastGoneT = 0;
@@ -6040,6 +6294,11 @@ function shiftCal(dir) {
   S.cursor = S.calMode === 'month' ? new Date(c.getFullYear(), c.getMonth() + dir, 1) : addDays(c, 7 * dir);
   // Woche weiterblättern: der gewählte Tag wandert mit (gleicher Wochentag), die Liste daneben passt dann zur Woche
   if (S.calMode === 'week') S.calSel = iso(addDays(parse(calSel()), 7 * dir));
+  // Monat ebenso: heute, sonst derselbe Tag im neuen Monat. Liste und Plus-Knopf gelten dann für den Monat im Bild
+  else {
+    const y = S.cursor.getFullYear(), m = S.cursor.getMonth(), t = new Date();
+    S.calSel = t.getFullYear() === y && t.getMonth() === m ? todayIso() : iso(new Date(y, m, Math.min(parse(calSel()).getDate(), new Date(y, m + 1, 0).getDate())));
+  }
   S.pick = null;
   renderView();
 }
@@ -6287,9 +6546,13 @@ document.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (S.view === 'calendar') {
     if (k === 't') { S.cursor = new Date(); S.calSel = todayIso(); S.pick = null; renderView(); animateCal(0); }
-    else if (k === 'j' || k === 'arrowright' || k === 'k' || k === 'arrowleft') {
-      // Pfeiltasten nur, wenn kein Tag im Raster den Fokus hat (dort bewegen sie die Auswahl)
-      if (k.startsWith('arrow') && e.target.closest?.('#cal-body')) return;
+    else if (k.startsWith('arrow') && e.target.closest?.('#cal-body')) {
+      // Im Monat wandert der Fokus mit den Pfeiltasten von Tag zu Tag, Enter wählt ihn aus
+      const day = S.calMode === 'month' && e.target.closest('[data-date]');
+      const to = day && document.querySelector(`#cal-body [data-date="${iso(addDays(parse(day.dataset.date), { arrowleft: -1, arrowright: 1, arrowup: -7, arrowdown: 7 }[k]))}"]`);
+      if (!to) return;
+      to.focus();
+    } else if (k === 'j' || k === 'arrowright' || k === 'k' || k === 'arrowleft') {
       actions[k === 'j' || k === 'arrowright' ? 'cal-next' : 'cal-prev']();
     }
     else if (k === 'w' || k === 'm') { const mode = k === 'w' ? 'week' : 'month'; if (S.calMode !== mode) actions['cal-mode']({ dataset: { mode } }); }
@@ -6967,9 +7230,15 @@ async function saveDetails(id, text, field = 'details') {
   text = text.slice(0, DETAILS_MAX);
   const at = field === 'sdetails' ? 'sdetailsAt' : 'detailsAt';
   if ((e[field] || '') === text) return e;
+  const was = { [field]: e[field], [at]: e[at] };
   if (text.trim() || field === 'sdetails') e[field] = text; else delete e[field];
   e[at] = Date.now();
-  await DB.put('entries', e);
+  try { await DB.put('entries', e); } catch (err) {
+    for (const [k, v] of Object.entries(was)) if (v === undefined) delete e[k]; else e[k] = v;
+    toast(saveErrorText(err, T('Der Text')));
+    document.querySelectorAll('.dt-saved').forEach(x => { if (x.textContent) x.textContent = T('Nicht gespeichert'); });
+    throw err;
+  }
   return e;
 }
 
@@ -7240,6 +7509,9 @@ const actions = {
     S.calPicked = true;
     renderView();
     document.querySelector(`#cal-body [data-date="${ds}"]`)?.focus({ preventScroll: true });
+    // Kurz warten: Ein schneller zweiter Tipp soll noch denselben Tag treffen und ihn öffnen
+    clearTimeout(showAgendaT);
+    showAgendaT = setTimeout(() => showAgenda(ds), 320);
   },
   'ag-open': el => openDay(calSel(), false, el.dataset.t),
   'ag-edit': el => openEntry(el.dataset.id),
@@ -7333,7 +7605,7 @@ const actions = {
   'delete-entry': el => deleteEntry(el.dataset.id),
   'entry-loc': el => entryLoc(el.dataset.id),
   'np-new-loc': async () => {
-    const l = await pickLocation({ title: T('Standort für die neue Notiz'), current: NP?.pendingLoc || null });
+    const l = await pickLocation({ title: T('Ort für den neuen Eintrag'), current: NP?.pendingLoc || null });
     if (l === null || !NP) return;
     NP.pendingLoc = l === 'remove' ? null : l;
     renderNotePage();
@@ -7400,8 +7672,19 @@ const actions = {
     // Auf dem Handy nicht sofort die Tastatur öffnen: erst beim Antippen des Textfelds
     if (S.dayTab === 'diary' && !matchMedia('(pointer: coarse)').matches) $('#diary-text')?.focus({ preventScroll: true });
   },
+  'lang-switch': () => { setLang(lang() === 'en' ? 'de' : 'en'); render(); },
   'plan-open': el => showEntryInList(el.dataset.id),
   // Tagesplan: „Termin hinzufügen“ und Tippen auf eine Stunde öffnen gleich einen neuen Termin an diesem Tag
+  // Zum nächsten Termin außerhalb des sichtbaren Ausschnitts
+  'plan-more': el => {
+    const sc = $('#dp-scroll'), up = el.dataset.dir === 'up', top = sc.scrollTop, bottom = top + sc.clientHeight;
+    const evs = [...sc.querySelectorAll('.dp-ev')].sort((a, b) => a.offsetTop - b.offsetTop);
+    const b = up ? evs.filter(x => x.offsetTop + x.offsetHeight <= top + 4).pop() : evs.find(x => x.offsetTop >= bottom - 4);
+    if (!b) return;
+    sc.scrollTop = Math.max(0, b.offsetTop - 40);
+    planMore();
+    b.focus({ preventScroll: true });
+  },
   'plan-add': () => openNotePage({ date: S.selected, type: 'event' }),
   'plan-hour': el => {
     const h = Number(el.dataset.h);

@@ -2,7 +2,7 @@
 const { test, expect } = require('@playwright/test');
 const { openApp, createProfile, fakeAccount } = require('./helpers');
 
-const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10).replace(/-/g, ''); };
+const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };
 const ics = evs => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'X-WR-CALNAME:Schule', ...evs.flatMap(([uid, title, date, extra = []]) => ['BEGIN:VEVENT', `UID:${uid}`, `SUMMARY:${title}`, `DTSTART;VALUE=DATE:${date}`, ...extra, 'END:VEVENT']), 'END:VCALENDAR'].join('\r\n');
 
 test('Kalender-Abo: abonnieren, aktualisieren, beenden', async ({ page }) => {

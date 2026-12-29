@@ -41,7 +41,7 @@ test('Wer ist dran: Person zuordnen und im Kalender nach „Nur ich“ filtern',
   for (const [title, who] of [['Fußball fahren', 'Oma'], ['Paket abholen', 'me']]) {
     await startNew(page, 'Aufgabe');
     await page.fill('#np-form input[name=title]', title);
-    await page.fill('#np-form input[name=date]', new Date().toISOString().slice(0, 10)).catch(() => {});
+    await page.fill('#np-form input[name=date]', await page.evaluate(() => todayIso()));
     if (who === 'me') await page.selectOption('#np-who', 'me');
     else { await page.selectOption('#np-who', '+'); await page.fill('[name=who_new]', who); }
     await save(page);

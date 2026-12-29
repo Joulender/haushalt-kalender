@@ -21,20 +21,39 @@ function openDB() {
       media.createIndex('profile', 'profileId');
       media.createIndex('profileDate', ['profileId', 'date']);
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      // Schließt der Browser die Verbindung, beim nächsten Zugriff neu öffnen
+      db.onclose = () => { dbPromise = null; };
+      db.onversionchange = () => { db.close(); dbPromise = null; };
+      resolve(db);
+    };
+    req.onerror = () => { dbPromise = null; reject(req.error); };
   });
   return dbPromise;
 }
 
+// Transaktion öffnen. Ist die gemerkte Verbindung schon zu (kommt auf iPhones vor), einmal neu verbinden.
+async function openTx(stores, mode) {
+  try { return (await openDB()).transaction(stores, mode); }
+  catch (err) {
+    if (err?.name !== 'InvalidStateError') throw err;
+    dbPromise = null;
+    return (await openDB()).transaction(stores, mode);
+  }
+}
+
+// Anderen Tabs Bescheid geben, dass sich etwas geändert hat (sync.js lädt dort neu)
+const tabChan = typeof BroadcastChannel === 'function' ? new BroadcastChannel('hk-tabs') : null;
+const tellTabs = () => { try { tabChan?.postMessage(1); } catch { /* egal */ } };
+
 function tx(store, mode, fn) {
-  return openDB().then(db => new Promise((resolve, reject) => {
-    const t = db.transaction(store, mode);
+  return openTx(store, mode).then(t => new Promise((resolve, reject) => {
     const s = t.objectStore(store);
     let out;
     const r = fn(s);
     if (r) r.onsuccess = () => { out = r.result; };
-    t.oncomplete = () => resolve(out);
+    t.oncomplete = () => { if (mode === 'readwrite') tellTabs(); resolve(out); };
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error);
   }));
@@ -49,9 +68,8 @@ const DB = {
   put: (store, obj) => tx(store, 'readwrite', s => s.put(obj)),
   del: (store, id) => tx(store, 'readwrite', s => s.delete(id)),
   // Ersetzt alle Daten eines Profils in EINER Transaktion: entweder alles oder nichts.
-  replaceProfileData: (pid, data = {}) => openDB().then(db => new Promise((resolve, reject) => {
+  replaceProfileData: (pid, data = {}) => openTx(['notes', 'entries', 'diary', 'media'], 'readwrite').then(t => new Promise((resolve, reject) => {
     const stores = ['notes', 'entries', 'diary', 'media'];
-    const t = db.transaction(stores, 'readwrite');
     for (const st of stores) {
       const s = t.objectStore(st);
       const r = s.index('profile').getAllKeys(pid);
@@ -60,7 +78,7 @@ const DB = {
         (data[st] || []).forEach(o => s.put(o));
       };
     }
-    t.oncomplete = () => resolve();
+    t.oncomplete = () => { tellTabs(); resolve(); };
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error);
   })),

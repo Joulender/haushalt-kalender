@@ -103,7 +103,7 @@ function searchRun(raw) {
     const extra = es.map(e => [e.loc?.name, e.details, e.sdetails].filter(Boolean).join(' ')).join(' ');
     if (!hit(n.title, n.text, n.link, whoName(n.who), extra)) continue;
     const past = es.filter(e => e.date <= today).map(e => e.date).sort().pop();
-    const next = es.filter(e => e.date > today).map(e => e.date).sort()[0];
+    const next = [...es.filter(e => e.date > today).map(e => e.date), n.recur ? nextOccNote(n, today) : null].filter(Boolean).sort()[0];
     const when = [past ? T('Zuletzt {d}', { d: fmtShort(past) }) : '', next ? T('Nächstes Mal {d}', { d: fmtShort(next) }) : ''].filter(Boolean).join(' · ');
     const textHit = n.text && hit(n.text) && !hit(n.title);
     out.push({ g: 'own', rank: hit(n.title) ? 0 : 1, at: next || past || '', html: `<b>${esc(n.title)}</b><small>${T(TYPE_NAME[typeOf(n)] || 'Notiz')}${when ? ` · ${esc(when)}` : ''}${textHit ? `<br>${esc(snippet(n.text, words[0]))}` : ''}</small>`, color: n.color, go: { a: 'note', id: n.id } });
@@ -133,6 +133,7 @@ function searchRender(box, q) {
   searchHits = searchRun(q);
   const list = $('.sr-list', box), info = $('.sr-info', box);
   info.textContent = srFold(q).trim().length < 2 ? T('Mindestens 2 Buchstaben') : searchHits.length ? T(searchHits.length === 1 ? '1 Treffer' : '{n} Treffer', { n: searchHits.length }) : T('Nichts gefunden');
+  if (typeof diaryHidden === 'function' && diaryHidden() && srFold(q).trim().length >= 2) info.textContent += ' · ' + T('Dein Tagebuch ist gesperrt und wurde nicht durchsucht.');
   list.innerHTML = searchHits.map((h, i) => `<li><button type="button" class="sr-hit" data-sr="${i}"${h.color ? ` style="--c:${colorOf(h.color)}"` : ''}>${h.html}</button></li>`).join('');
 }
 function searchOpen() {
@@ -167,7 +168,7 @@ async function searchGo(go) {
 }
 // „/“ oder Strg/⌘+K öffnet die Suche (nicht beim Schreiben in einem Feld)
 document.addEventListener('keydown', ev => {
-  if (S.screen !== 'app' || !modalLayer.hidden) return;
+  if (S.screen !== 'app' || !modalLayer.hidden || !pageLayer.hidden) return; // über einer offenen Seite nicht: Sie würde ersetzt
   const typing = ev.target.closest?.('input, textarea, select, [contenteditable]');
   if ((ev.key === 'k' && (ev.metaKey || ev.ctrlKey)) || (ev.key === '/' && !typing && !ev.metaKey && !ev.ctrlKey && !ev.altKey)) { ev.preventDefault(); searchOpen(); }
 });
@@ -216,7 +217,7 @@ function whoApply(n, fd) {
   if (v === '+') { const name = String(fd.get('who_new') || '').trim(); w = name ? { name: name.slice(0, 40) } : null; }
   else if (v) w = whoOptions().find(o => o.key === v)?.who || null;
   w = validWho(w);
-  if (JSON.stringify(w) === JSON.stringify(n.who || null)) return false;
+  if (eq(w, n.who)) return false;
   if (w) n.who = w; else delete n.who;
   return true;
 }
@@ -284,7 +285,7 @@ async function exportMyData() {
       T('kalender-notizen-tagebuch.json: alle Termine, Aufgaben, Notizen und das Tagebuch. Lässt sich in der App über „Backup-Datei wiederherstellen“ einlesen.'),
       T('gruppen-eigene-beitraege.json: deine eigenen Beiträge und Seiten in Gruppen (Fotos der Gruppen sichert „Gruppe als ZIP sichern“).'),
       T('medien/: deine Fotos und Sprachmemos.'), '',
-      T('Auf dem Server liegen außerdem nur verschlüsselte Kopien dieser Daten (Online-Sicherung) und die Konto-Angaben oben.'),
+      T(a?.e2e ? 'Auf dem Server liegen außerdem nur verschlüsselte Kopien dieser Daten (Online-Sicherung) und die Konto-Angaben oben.' : 'Auf dem Server liegt außerdem eine Kopie dieser Daten (Online-Sicherung) und die Konto-Angaben oben. Sie ist nicht Ende-zu-Ende-verschlüsselt; einschalten kannst du das im Profilmenü.'),
     ].join('\n'))]);
     const blob = zipStore(files);
     const name = `meine-daten-${p.name.replace(/[^\wäöüÄÖÜß-]+/g, '_')}-${todayIso()}.zip`;
@@ -309,7 +310,7 @@ async function exportMyData() {
 Object.assign(actions, {
   'search-open': () => searchOpen(),
   'feedback': () => feedbackDialog(),
-  'my-data': () => exportMyData(),
+  'my-data': async () => { if (diaryHidden()) closeModal(); if (await unlockDiary()) exportMyData(); },
 });
 
 // Einträge im Profilmenü (Reiter „Konto“, Abschnitt „Sicherung und Daten“)
@@ -412,20 +413,21 @@ const devicesMenuHTML = () => (typeof hasAcct === 'function' && hasAcct() ? `<di
 const relDays = t => { const d = Math.floor((Date.now() - Date.parse(t)) / 86400000); return d <= 0 ? T('heute') : d === 1 ? T('gestern') : T('vor {n} Tagen', { n: d }); };
 async function devicesDialog() {
   const pid = S.profile.id;
-  openModal(`<div class="dev-box"><h2 class="m-title">${T('Angemeldete Geräte')}</h2><p class="help" role="status">${T('Wird geladen …')}</p></div>`);
+  openModal(`<h2 class="m-title" id="dev-title" tabindex="-1">${T('Angemeldete Geräte')}</h2><div class="dev-box"><p class="help" role="status">${T('Wird geladen …')}</p><div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button></div></div>`, { label: 'dev-title' });
+  $('#dev-title', modalLayer)?.focus();
   await devSeen(true);
   let list;
   try { list = await sbRpc(pid, 'dev_list', {}); }
   catch (e) {
     const box = $('.dev-box', modalLayer);
-    if (box) box.innerHTML = `<h2 class="m-title">${T('Angemeldete Geräte')}</h2><p class="help">${e?.status === 404 ? T('Diese Übersicht ist auf dem Server noch nicht eingerichtet.') : esc(e?.message || T('Gerade nicht erreichbar. Versuch es gleich noch einmal.'))}</p><div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button></div>`;
+    if (box) box.innerHTML = `<p class="help">${e?.status === 404 ? T('Diese Übersicht ist auf dem Server noch nicht eingerichtet.') : esc(e?.message || T('Gerade nicht erreichbar. Versuch es gleich noch einmal.'))}</p><div class="m-actions"><button class="btn soft" data-action="close-modal">${T('Schließen')}</button></div>`;
     return;
   }
   const me = devId();
   const box = $('.dev-box', modalLayer);
   if (!box) return;
-  box.innerHTML = `<h2 class="m-title">${T('Angemeldete Geräte')}</h2>
-    <ul class="dev-list">${(list || []).map(d => `<li class="dev-row"><span><b>${esc(d.label || T('Gerät'))}</b>${d.id === me ? ` <span class="dev-this">${T('Dieses Gerät')}</span>` : ''}<small>${T('Zuletzt aktiv {d}', { d: relDays(d.seen_at) })} · ${T('seit {d}', { d: new Date(d.created_at).toLocaleDateString(LOC()) })}</small></span>${d.id === me ? '' : `<button type="button" class="btn soft sm" data-dev-out="${esc(d.id)}">${T('Abmelden')}</button>`}</li>`).join('')}</ul>
+  if (box.contains(document.activeElement)) $('#dev-title', modalLayer)?.focus();
+  box.innerHTML = `<ul class="dev-list">${(list || []).map(d => `<li class="dev-row"><span><b>${esc(d.label || T('Gerät'))}</b>${d.id === me ? ` <span class="dev-this">${T('Dieses Gerät')}</span>` : ''}<small>${T('Zuletzt aktiv {d}', { d: relDays(d.seen_at) })} · ${T('seit {d}', { d: new Date(d.created_at).toLocaleDateString(LOC()) })}</small></span>${d.id === me ? '' : `<button type="button" class="btn soft sm" data-dev-out="${esc(d.id)}">${T('Abmelden')}</button>`}</li>`).join('')}</ul>
     <p class="help">${T('Ein abgemeldetes Gerät kommt nicht mehr an dein Konto. Was schon auf dem Gerät gespeichert ist, bleibt dort, geschützt durch die Gerätesperre und deine PIN. Handy verloren? Dann „Alle anderen Geräte abmelden“ und danach die PIN ändern.')}</p>
     <div class="m-actions"><button type="button" class="btn danger sm" data-dev-all>${T('Alle anderen Geräte abmelden')}</button><button class="btn primary" data-action="close-modal">${T('Fertig')}</button></div>`;
   box.addEventListener('click', async ev => {
@@ -663,10 +665,10 @@ async function subPlan(sub, text) {
     if (entries.size >= SUB_MAX) return;
     if ((end || date) < from || date > to) return;
     const nid = `sub-${sub.id}-${await subHash(it.title.toLowerCase())}`;
-    if (!notes.has(nid)) notes.set(nid, { title: it.title, time: !!it.time });
+    if (!notes.has(nid)) notes.set(nid, { title: it.title, time: !!(it.time || it.rtime) });
     const time = end ? null : it.time || null;
-    const id = `sub-${sub.id}-${await subHash(JSON.stringify([nid, date, end, time, it.details || '']))}`;
-    entries.set(id, { id, noteId: nid, date, end, time, details: it.details || '' });
+    const id = `sub-${sub.id}-${await subHash(JSON.stringify([nid, date, end, time, it.details || '', ...(end && it.rtime ? [it.rtime] : [])]))}`;
+    entries.set(id, { id, noteId: nid, date, end, time, rtime: end ? it.rtime || null : null, details: it.details || '' });
   };
   for (const it of items) {
     if (!it.rule) { await add(it, it.date, it.end || null); continue; }
@@ -680,31 +682,36 @@ async function subPlan(sub, text) {
 }
 async function subApply(sub, plan) {
   const pid = S.profile.id, today = todayIso();
+  const left = () => S.profile?.id !== pid; // Profil inzwischen gewechselt: nichts in das andere schreiben
   const gone = [];
   // Was nicht mehr im Kalender steht, verschwindet (auch auf den anderen Geräten)
-  for (const e of S.entries.filter(x => x.sub === sub.id && !plan.entries.has(x.id))) { await DB.del('entries', e.id); gone.push(e.id); }
+  for (const e of S.entries.filter(x => x.sub === sub.id && !plan.entries.has(x.id))) { if (left()) return null; await DB.del('entries', e.id); gone.push(e.id); }
+  if (left()) return null;
   const goneSet = new Set(gone);
   S.entries = S.entries.filter(e => !goneSet.has(e.id));
-  for (const n of S.notes.filter(x => x.sub === sub.id && !plan.notes.has(x.id) && !S.entries.some(e => e.noteId === x.id))) { await DB.del('notes', n.id); gone.push(n.id); }
+  for (const n of S.notes.filter(x => x.sub === sub.id && !plan.notes.has(x.id) && !S.entries.some(e => e.noteId === x.id))) { if (left()) return null; await DB.del('notes', n.id); gone.push(n.id); }
+  if (left()) return null;
   const goneN = new Set(gone);
   S.notes = S.notes.filter(n => !goneN.has(n.id));
   if (typeof addTombs === 'function') addTombs(pid, gone);
   let added = 0;
   for (const [nid, x] of plan.notes) {
     if (S.notes.some(n => n.id === nid)) continue;
-    const n = { id: nid, profileId: pid, title: x.title.slice(0, 60), color: sub.color, recur: null, sub: sub.id, createdAt: Date.now() };
-    n.type = x.time ? 'event' : autoType(n);
+    const n = { id: nid, profileId: pid, title: cutStr(x.title, 60), color: sub.color, recur: null, sub: sub.id, createdAt: Date.now() };
+    n.type = !x.time && autoType(n) === 'special' ? 'special' : 'event';
     await DB.put('notes', n);
+    if (left()) return null;
     S.notes.push(n);
   }
   S.notes.sort((a, b) => a.title.localeCompare(b.title, 'de'));
   for (const [id, x] of plan.entries) {
     if (S.entries.some(e => e.id === id)) continue;
     const e = { id, profileId: pid, noteId: x.noteId, date: x.date, status: !x.end && x.date < today ? 'done' : 'planned', sub: sub.id, createdAt: Date.now() };
-    if (x.end) e.end = x.end;
+    if (x.end) { e.end = x.end; if (x.rtime) e.rtime = x.rtime; }
     else if (x.time) { e.time = x.time; e.timeAt = Date.now(); }
     if (x.details) { e.details = x.details; e.detailsAt = Date.now(); }
     await DB.put('entries', e);
+    if (left()) return null;
     S.entries.push(e);
     added++;
   }
@@ -714,15 +721,19 @@ async function subRefresh(id, { quiet = false } = {}) {
   const sub = subsList().find(x => x.id === id);
   if (!sub) return null;
   let res = null, err = '';
+  const pid = S.profile.id;
   try {
     const plan = await subPlan(sub, await subFetch(sub.url));
+    if (S.profile?.id !== pid) return null;
     res = await subApply(sub, plan);
+    if (!res) return null;
     if (!sub.named && plan.name) sub.name = plan.name.slice(0, 60);
     sub.count = plan.entries.size;
   } catch (e) {
     err = e instanceof SubError ? e.message : T('Der Kalender ließ sich gerade nicht lesen.');
     if (!(e instanceof SubError)) console.warn(e);
   }
+  if (S.profile?.id !== pid) return null;
   const l = subsList().map(x => (x.id === id ? { ...x, name: sub.name, count: sub.count, at: Date.now(), err } : x));
   subsSave(l);
   if (res && (res.added || res.removed)) { refreshAll(); if (typeof cloudSoon === 'function') cloudSoon(); }
@@ -731,7 +742,8 @@ async function subRefresh(id, { quiet = false } = {}) {
 }
 async function subsRefreshDue() {
   if (!S.profile || !navigator.onLine) return;
-  for (const s of subsList()) if (Date.now() - (s.at || 0) > SUB_EVERY) await subRefresh(s.id, { quiet: true });
+  const pid = S.profile.id;
+  for (const s of subsList()) if (S.profile?.id === pid && Date.now() - (s.at || 0) > SUB_EVERY) await subRefresh(s.id, { quiet: true });
 }
 async function subRemove(id) {
   const sub = subsList().find(x => x.id === id);
