@@ -2521,3 +2521,4 @@ form:has([name=ntype][value=note]:checked) .no-note { display: none !important; 
   .d-span { white-space: normal; }
   .page-head h2 { font-size: 16px; }
 }
+.welcome-title:focus-visible, #dev-title:focus-visible { outline: none; }
