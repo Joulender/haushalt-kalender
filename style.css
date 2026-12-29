@@ -562,6 +562,13 @@ select:focus { outline: none; border-color: var(--accent); }
 .recur:not([data-freq=""]) .r-more { display: flex; }
 .recur:not([data-freq=""]) p.r-more { display: block; }
 .recur[data-freq="weekly"] .r-days { display: grid; }
+.recur .r-monthly { display: none; width: 100%; flex: none; }
+.recur[data-freq="monthly"] .r-monthly { display: block; }
+.r-int { align-items: center; gap: 8px; flex: 1 1 140px; min-height: 44px; }
+.recur .r-int input, .recur select { background-color: var(--surface); border: 1.5px solid var(--line-strong); }
+.recur .r-int input { width: 64px; flex: none; text-align: center; padding: 0 4px; min-height: 44px; border-radius: 12px; }
+.r-sum { margin: 0; font-weight: 600; font-size: 14.5px; color: var(--ink-2); }
+.r-sum:empty { display: none !important; }
 /* Sieben gleich breite Spalten: „So“ rutscht auch in schmalen Fenstern nicht in eine neue Zeile */
 .r-days { grid-template-columns: repeat(7, minmax(0, 38px)); gap: 4px; justify-content: start; }
 .dchk { position: relative; cursor: pointer; }
@@ -2043,6 +2050,9 @@ body:has(#modal-layer:not([hidden])) #toast { bottom: auto; top: calc(var(--safe
 .wg-ev b { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wg-ev small { font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .wg-ev.short { flex-direction: row; align-items: center; gap: 6px; padding-block: 0; }
+/* Über Mitternacht: unten bzw. oben offen, damit beide Blöcke zusammengehören */
+.wg-ev.night-1 { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.wg-ev.night-2 { border-top-left-radius: 0; border-top-right-radius: 0; }
 .wg-ev.done { opacity: .7; }
 .wg-ev.done b { text-decoration: line-through; }
 @media (pointer: fine) {

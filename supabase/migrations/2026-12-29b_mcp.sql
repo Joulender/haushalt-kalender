@@ -1,4 +1,4 @@
--- KI-Konnektor (MCP), hk-v80. Mehrfach ausführbar. Nach allen bisherigen Migrationen einspielen.
+-- KI-Konnektor (MCP), hk-v82. Mehrfach ausführbar. Nach allen bisherigen Migrationen einspielen.
 -- Ein KI-Programm wie Claude darf Termine und Aufgaben nur EINWERFEN (Briefkasten), nie etwas lesen.
 -- mcp_links: höchstens eine Verbindung pro Konto. Vom Zugangsschlüssel liegt hier nur der Prüfwert (SHA-256),
 --   dazu der öffentliche Schlüssel, mit dem die Server-Funktion „mcp“ jeden Eintrag sofort verschlüsselt.

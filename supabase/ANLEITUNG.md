@@ -62,7 +62,7 @@ Wer die Datenbank schon eingerichtet hat, spielt neue Änderungen einzeln ein: *
 | `supabase/migrations/2026-12-15e_geraete.sql` | Übersicht „Angemeldete Geräte“ mit Abmelden einzelner Geräte (ab hk-v72). Nach den Dateien darüber einspielen. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
 | `supabase/migrations/2026-12-27_sicherheit.sql` | Sicherheit (ab hk-v74): Abgemeldete Geräte verlieren den Zugriff sofort, Push nur an bekannte Dienste, Sperren gilt für Gruppen-Einladungen, Obergrenzen, Speicher pro Person. Nach allen Dateien darüber einspielen, danach die Funktionen `push` und `ics` neu bereitstellen (beide `--no-verify-jwt`). Ältere App-Versionen laufen damit weiter. |
 | `supabase/migrations/2026-12-29_sicherheit_gruppen.sql` | Sicherheit für Gruppen (ab hk-v78). |
-| `supabase/migrations/2026-12-29b_mcp.sql` | KI-Konnektor „Claude verbinden“ (ab hk-v80). Danach die Funktion `mcp` bereitstellen, siehe unten. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
+| `supabase/migrations/2026-12-29b_mcp.sql` | KI-Konnektor „Claude verbinden“ (ab hk-v82). Danach die Funktion `mcp` bereitstellen, siehe unten. Ohne sie zeigt die App „auf dem Server noch nicht eingerichtet“. |
 
 Reihenfolge: genau wie in der Tabelle (die Buchstaben b, c, d, e im Dateinamen).
 
@@ -99,7 +99,7 @@ Für „Kalender abonnieren“ (ab hk-v72) holt die Funktion `supabase/functions
 
 ## Server-Funktion `mcp`: KI-Konnektor
 
-Für „Claude verbinden“ (ab hk-v80). Erst die Migration `2026-12-29b_mcp.sql` einspielen, dann `supabase functions deploy mcp --no-verify-jwt`. Sie braucht keine eigenen Secrets.
+Für „Claude verbinden“ (ab hk-v82). Erst die Migration `2026-12-29b_mcp.sql` einspielen, dann `supabase functions deploy mcp --no-verify-jwt`. Sie braucht keine eigenen Secrets.
 
 - Claude kann nur eintragen (Werkzeug `add_entries`), nie lesen. Die Funktion verschlüsselt jeden Eintrag sofort mit dem öffentlichen Schlüssel der Verbindung; den privaten haben nur die Geräte des Kontos. Unverschlüsselt sieht ihn der Server nur für den Moment der Annahme, gespeichert oder mitgeschrieben wird er nicht.
 - Anmeldung: Zugangsschlüssel aus der App im Kopf `Authorization: Bearer hkc_…` (oder `x-api-key`). In der Datenbank liegt nur sein SHA-256-Wert.

@@ -27,12 +27,12 @@ const HOLIDAYS = (() => {
   function build(y, country, state) {
     const E = easter(y), out = [];
     // where: null = überall, sonst Liste der Bundesländer; from = ab welchem Jahr
-    const add = (d, name, legal, { where = null, from = 0, note = '' } = {}) => {
+    const add = (d, name, legal, { where = null, from = 0, note = '', part = {} } = {}) => {
       if (y < from) return;
       if (!where) { out.push({ date: ds(d), name, legal, note }); return; }
-      if (state) { if (where.includes(state)) out.push({ date: ds(d), name, legal: true, note: '' }); return; }
+      if (state) { if (where.includes(state)) out.push({ date: ds(d), name, legal: true, note: part[state] || '' }); return; }
       // Welche Länder es betrifft, steht dabei: „nur in Sachsen“
-      out.push({ date: ds(d), name, legal: false, note: note || 'in einigen Bundesländern', states: where.map(k => DE_STATES.find(x => x[0] === k)[1]) });
+      out.push({ date: ds(d), name, legal: false, note: note || 'in einigen Bundesländern', states: where.map(k => DE_STATES.find(x => x[0] === k)[1]), extra: Object.keys(part).length ? 'in Bayern nicht in allen Gemeinden' : '' });
     };
     const obs = (d, name) => out.push({ date: ds(d), name, legal: false, note: '' });
     const adv1 = plus(fix(y, 12, 25), -(fix(y, 12, 25).getDay() || 7) - 21);
@@ -50,7 +50,7 @@ const HOLIDAYS = (() => {
       add(plus(E, 39), 'Christi Himmelfahrt', true);
       add(plus(E, 50), 'Pfingstmontag', true);
       add(plus(E, 60), 'Fronleichnam', true, { where: ['BW', 'BY', 'HE', 'NW', 'RP', 'SL'] });
-      add(fix(y, 8, 15), 'Mariä Himmelfahrt', true, { where: ['SL', 'BY'] });
+      add(fix(y, 8, 15), 'Mariä Himmelfahrt', true, { where: ['SL', 'BY'], part: { BY: 'nicht in allen Gemeinden' } });
       add(fix(y, 9, 20), 'Weltkindertag', true, { where: ['TH'], from: 2019 });
       add(fix(y, 10, 3), 'Tag der Deutschen Einheit', true);
       add(fix(y, 10, 31), 'Reformationstag', true, { where: y >= 2018 ? ['BB', 'HB', 'HH', 'MV', 'NI', 'SN', 'ST', 'SH', 'TH'] : ['BB', 'MV', 'SN', 'ST', 'TH'] });

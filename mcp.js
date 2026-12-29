@@ -1,5 +1,5 @@
 'use strict';
-// KI-Konnektor (hk-v80): Ein KI-Programm wie Claude darf Termine und Aufgaben eintragen, aber nichts lesen.
+// KI-Konnektor (hk-v82): Ein KI-Programm wie Claude darf Termine und Aufgaben eintragen, aber nichts lesen.
 // Die Server-Funktion „mcp“ verschlüsselt jeden Eintrag mit dem öffentlichen Schlüssel dieser Verbindung und legt ihn in einen
 // Briefkasten. Beim Abgleich holt die App ihn ab, öffnet ihn und legt daraus normale Notizen und Einträge an.
 //

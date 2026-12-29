@@ -1818,7 +1818,7 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
-/* ==================== hk-v80: KI-Konnektor (gleich wie migrations/2026-12-29b_mcp.sql) ==================== */
+/* ==================== hk-v82: KI-Konnektor (gleich wie migrations/2026-12-29b_mcp.sql) ==================== */
 -- Ein KI-Programm wie Claude darf Termine und Aufgaben nur EINWERFEN (Briefkasten), nie etwas lesen.
 -- mcp_links: höchstens eine Verbindung pro Konto. Vom Zugangsschlüssel liegt hier nur der Prüfwert (SHA-256),
 --   dazu der öffentliche Schlüssel, mit dem die Server-Funktion „mcp“ jeden Eintrag sofort verschlüsselt.
