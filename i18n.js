@@ -1793,5 +1793,4 @@ const EN = {
   "Am selben Tag um 9:00": "On the day at 9:00",
   "Ort für den neuen Eintrag": "Place for the new entry",
   "Dein Tagebuch ist gesperrt und wurde nicht durchsucht.": "Your diary is locked and was not searched.",
-  "Diese PIN ist zu leicht zu erraten. Nimm keine Reihe und nicht sechsmal dieselbe Ziffer.": "This PIN is too easy to guess. Avoid sequences and repeating one digit.",
 };

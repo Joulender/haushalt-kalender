@@ -654,14 +654,10 @@ function wireIdMode() {
   f.querySelectorAll('input[name="idmode"]').forEach(r => r.addEventListener('change', sync));
 }
 
-// Die ersten PINs, die jemand ausprobieren würde
-const easyPin = p => /^(\d)\1+$/.test(p) || '01234567890'.includes(p) || '09876543210'.includes(p);
-const EASY_PIN = 'Diese PIN ist zu leicht zu erraten. Nimm keine Reihe und nicht sechsmal dieselbe Ziffer.';
 function acctFieldsError(fd) {
   const pin = fd.get('pin') || '', pin2 = fd.get('pin2') || '';
   // Fehler stehen direkt am betroffenen Feld ({ field, msg }), nicht unten im Fenster
   if (!new RegExp(`^\\d{${PIN_LEN}}$`).test(pin)) return { field: 'pin', msg: T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN }) };
-  if (easyPin(pin)) return { field: 'pin', msg: EASY_PIN };
   if (pin !== pin2) return { field: 'pin2', msg: 'Die beiden PINs stimmen nicht überein.' };
   if (fd.has('email')) { const em = emailError(emailNorm(fd.get('email'))); if (em) return { field: 'email', msg: em }; }
   if (fd.get('idmode') === 'own') { const e = handleError((fd.get('handle') || '').trim()); if (e) return { field: 'handle', msg: e }; }
@@ -1063,7 +1059,6 @@ async function acctPinDialog() {
     validate: async f => {
       const n = f.get('new') || '';
       if (!/^\d{6}$/.test(n)) return T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN });
-      if (easyPin(n)) return T(EASY_PIN);
       if (n !== f.get('new2')) return 'Die beiden PINs stimmen nicht überein.';
       if (!navigator.onLine) return 'Zum Ändern der PIN brauchst du Internet.';
       try { res = await sbAccount({ action: 'pin', pin: f.get('pin') || '', newPin: n }, await sbToken(pid)); } catch (err) { return err.message; }
