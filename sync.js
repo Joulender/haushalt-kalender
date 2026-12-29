@@ -182,7 +182,17 @@ const stamp = o => o.updatedAt || o.createdAt || 0;
 
 // Felder mit eigenem Zeitstempel. Ändern zwei Geräte gleichzeitig verschiedene Felder (z. B. Text hier, Ort dort),
 // gewinnt pro Feld die neuere Änderung statt des ganzen Objekts.
-const FIELD_STAMPS = { diary: [['text', 'textAt'], ['loc', 'locAt']], entries: [['loc', 'locAt'], ['time', 'timeAt'], ['status', 'statusAt'], ['details', 'detailsAt'], ['sdetails', 'sdetailsAt'], ['dShare', 'dShareAt']] };
+const FIELD_STAMPS = { diary: [['text', 'textAt'], ['loc', 'locAt']], entries: [['date', 'dateAt'], ['end', 'dateAt'], ['rtime', 'dateAt'], ['loc', 'locAt'], ['time', 'timeAt'], ['status', 'statusAt'], ['details', 'detailsAt'], ['sdetails', 'sdetailsAt'], ['dShare', 'dShareAt']], notes: [['title', 'titleAt'], ['text', 'textAt']] };
+// Diese Zeitstempel setzt das Speichern selbst, wenn sich das Feld geändert hat
+const AUTO_STAMPS = { entries: { dateAt: ['date', 'end', 'rtime'] }, notes: { titleAt: ['title'], textAt: ['text'] } };
+// Langer Text, auf zwei Geräten geändert, bevor sie sich abgleichen konnten: beides behalten, statt einen still zu verwerfen
+const LONG_TEXT = { diary: ['text', 'textAt'], notes: ['text', 'textAt'], entries: ['details', 'detailsAt'] };
+function joinTexts(a, b) {
+  const key = l => l.replace(/^[☐☑] /, '').trim();
+  const have = new Set(a.split('\n').map(key));
+  const miss = b.split('\n').filter(l => key(l) && !have.has(key(l)));
+  return miss.length ? `${a.replace(/\s+$/, '')}\n${miss.join('\n')}` : a;
+}
 // Übersprungene Wiederholungstage: pro Tag gewinnt die neuere Wahl (skipAt), egal welche Fassung sonst gewinnt
 function mergeSkips(out, other) {
   const at = other.skipAt || {};
@@ -352,17 +362,19 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
     mput.push({ ...m, profileId: pid, blob: new Blob([bytes], { type: m.mime || '' }) });
   }
   if (getMedia) patchAcct(pid, { mediaLost: lost });
-  if (mput.length) {
-    const now = tombs(pid);
-    for (const id of Object.keys(deleted)) if (!now[id]) delete deleted[id];
-    Object.assign(deleted, now);
-    mput = mput.filter(m => !deleted[m.id]);
-  }
   const snap = await DB.snapshotProfile(pid);
+  // Was seit dem Start gelöscht oder zurückgeholt wurde, gilt (ab hier bis zum Schreiben wird nicht mehr gewartet)
+  const fresh = tombs(pid);
+  for (const id of Object.keys(deleted)) if (!fresh[id]) delete deleted[id];
+  Object.assign(deleted, fresh);
+  revive(remote.media);
+  mput = mput.filter(m => !deleted[m.id]);
   const changes = {};
   // Nach dem Löschen geändert oder zurückgeholt (Rückgängig, neu geschrieben, wieder angenommen): dann gilt das Neuere
   for (const st of ['notes', 'entries', 'diary', 'media']) { revive(remote[st]); revive(snap[st]); }
   store.set(tombKey(pid), deleted);
+  const since = (typeof acct === 'function' && acct(pid)?.mergedAt) || 0;
+  let joined = 0;
   for (const st of ['notes', 'entries', 'diary']) {
     const local = new Map(snap[st].map(o => [o.id, o]));
     const put = [], del = [];
@@ -372,6 +384,11 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
       if (!l) { put.push({ ...o, profileId: pid }); continue; }
       const m = stamp(o) > stamp(l) ? mergeFields(st, o, l) : mergeFields(st, l, o);
       const next = st === 'diary' ? { ...m, profileId: pid, mediaCount: l.mediaCount } : { ...m, profileId: pid };
+      const [f, at] = LONG_TEXT[st], la = l[at] || stamp(l), oa = o[at] || stamp(o), now = Date.now();
+      if (since && la > since && oa > since && la <= now && typeof l[f] === 'string' && typeof o[f] === 'string' && l[f].trim() && o[f].trim() && l[f] !== o[f]) {
+        const both = joinTexts(next[f] || '', next[f] === l[f] ? o[f] : l[f]);
+        if (both !== next[f]) { next[f] = both; next[at] = next.updatedAt = Math.max(now, la, oa) + 1; joined++; }
+      }
       if (!sameObj(next, l)) put.push(next);
     }
     for (const o of snap[st]) if (deleted[o.id]) del.push(o.id);
@@ -444,22 +461,46 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
   else setPCloud(pid, { ...pCloud(pid), mediaDone: [...new Set([...(pCloud(pid).mediaDone || []), ...mput.map(m => m.id)])] });
   if (profChanged && S.screen === 'profiles') render();
   if (S.profile?.id === pid && S.screen === 'app') {
-    // Offenes Tagebuchfeld auf den neuen Stand bringen, sonst schriebe es den alten Text beim nächsten Speichern zurück
-    const day = $('#diary-text')?.dataset.day, was = (S.diary.get(day)?.text || '');
-    await loadProfileData();
-    const ta = $('#diary-text'), now = S.diary.get(day)?.text || '';
-    if (ta && ta.dataset.day === day && now !== was && ta.value !== now) {
-      const typed = ta.value !== was, a = ta.selectionStart;
-      ta.value = typed ? mergeLines(was, ta.value, now) : now;
-      if (document.activeElement === ta) ta.setSelectionRange(Math.min(a, ta.value.length), Math.min(a, ta.value.length));
-      if (typed) ta.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    await reloadOpenProfile();
     if (profChanged) renderApp();
     renderView();
     if (S.selected) renderDayTasks();
-    toast('Änderungen von einem anderen Gerät übernommen');
+    toast(joined ? 'Auf zwei Geräten gleichzeitig geändert: Beide Texte wurden zusammengefügt.' : 'Änderungen von einem anderen Gerät übernommen');
   }
   return true;
+}
+
+// Neu laden, was sich außerhalb dieses Fensters geändert hat (anderes Gerät, anderer Tab)
+async function reloadOpenProfile() {
+  // Offenes Tagebuchfeld auf den neuen Stand bringen, sonst schriebe es den alten Text beim nächsten Speichern zurück
+  const day = $('#diary-text')?.dataset.day, was = (S.diary.get(day)?.text || '');
+  await loadProfileData();
+  const ta = $('#diary-text'), now = S.diary.get(day)?.text || '';
+  if (ta && ta.dataset.day === day && now !== was && ta.value !== now) {
+    const typed = ta.value !== was, a = ta.selectionStart;
+    ta.value = typed ? mergeLines(was, ta.value, now) : now;
+    if (document.activeElement === ta) ta.setSelectionRange(Math.min(a, ta.value.length), Math.min(a, ta.value.length));
+    if (typed) ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+// Dieselbe App in zwei Tabs: Speichert der eine, lädt der andere neu, sonst schriebe er seinen alten Stand zurück
+let tabTimer = null;
+if (tabChan) tabChan.onmessage = () => { clearTimeout(tabTimer); tabTimer = setTimeout(tabReload, 150); };
+async function tabReload() {
+  const pid = S.profile?.id;
+  if (!pid || S.screen !== 'app') return;
+  try {
+    const p = await DB.get('profiles', pid);
+    if (S.profile?.id !== pid || S.screen !== 'app') return;
+    if (!p) { location.reload(); return; } // im anderen Tab gelöscht
+    const look = x => `${x.name}|${x.color}|${x.lang}`, was = look(S.profile);
+    for (const k of Object.keys(S.profile)) if (!(k in p)) delete S.profile[k];
+    Object.assign(S.profile, p);
+    await loadProfiles();
+    await reloadOpenProfile();
+    if (look(p) !== was) { setLang(p.lang || 'de'); renderApp(); }
+    refreshAll();
+  } catch (e) { console.warn(e); }
 }
 
 async function readRemoteDoc(path, pc) {
@@ -610,6 +651,24 @@ const STAMPED = ['notes', 'entries'];
     const t = tombs(pid);
     for (const o of list) if (STAMPED.includes(st) || t[o.id]) o.updatedAt = Math.max(Date.now(), (t[o.id] || 0) + 1);
   };
+  // Gegen die gespeicherte Fassung: Zeitstempel geänderter Felder setzen, und nie einen älteren Stempel vergeben als den
+  // vorhandenen. Sonst gingen Änderungen verloren, solange die Uhr eines anderen Geräts vorgeht.
+  const FIELD_AT = ['textAt', 'locAt', 'timeAt', 'statusAt', 'detailsAt', 'sdetailsAt', 'dShareAt', 'dateAt', 'titleAt'];
+  // Seite geht gerade zu: Dann ist für das Nachlesen keine Zeit mehr, sonst ginge das Getippte verloren
+  let closing = 0;
+  for (const ev of ['pagehide', 'beforeunload']) addEventListener(ev, () => { closing = Date.now(); }, true);
+  const later = async (st, list) => {
+    if (document.hidden || Date.now() - closing < 1500) return;
+    if (!['notes', 'entries', 'diary'].includes(st) || !list.length || list.length > 200) return;
+    const old = await Promise.all(list.map(o => DB.get(st, o.id).catch(() => null)));
+    list.forEach((o, i) => {
+      const p = old[i];
+      if (!p) return;
+      if (o.updatedAt <= stamp(p)) o.updatedAt = stamp(p) + 1;
+      for (const at of FIELD_AT) if (o[at] && p[at] && o[at] < p[at]) o[at] = p[at] + 1;
+      for (const [at, fs] of Object.entries(AUTO_STAMPS[st] || {})) if (fs.some(f => !eq(o[f], p[f]))) o[at] = Math.max(Date.now(), (p[at] || 0) + 1);
+    });
+  };
   const stampsOf = async (st, ids) => {
     const out = {};
     if (ids.length <= 200) for (const o of await Promise.all(ids.map(id => DB.get(st, id).catch(() => null)))) if (o) out[o.id] = stamp(o);
@@ -617,12 +676,14 @@ const STAMPED = ['notes', 'entries'];
   };
   DB.put = async (st, o) => {
     fresh(st, [o]);
+    await later(st, [o]);
     if (st !== 'profiles') untomb([o.id]);
     const r = await put(st, o); cloudSoon(); return r;
   };
   DB.del = async (st, id) => { if (st !== 'profiles') addTombs(S.profile?.id, [id], await stampsOf(st, [id])); const r = await del(st, id); cloudSoon(); return r; };
   DB.bulk = async (st, ops) => {
     fresh(st, ops.put || []);
+    await later(st, ops.put || []);
     if (st !== 'profiles') addTombs(S.profile?.id, ops.del || [], await stampsOf(st, ops.del || []));
     // Wiederhergestelltes (Rückgängig) ist nicht mehr gelöscht
     if (st !== 'profiles') untomb((ops.put || []).map(o => o.id));

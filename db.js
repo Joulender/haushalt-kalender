@@ -43,13 +43,17 @@ async function openTx(stores, mode) {
   }
 }
 
+// Anderen Tabs Bescheid geben, dass sich etwas geändert hat (sync.js lädt dort neu)
+const tabChan = typeof BroadcastChannel === 'function' ? new BroadcastChannel('hk-tabs') : null;
+const tellTabs = () => { try { tabChan?.postMessage(1); } catch { /* egal */ } };
+
 function tx(store, mode, fn) {
   return openTx(store, mode).then(t => new Promise((resolve, reject) => {
     const s = t.objectStore(store);
     let out;
     const r = fn(s);
     if (r) r.onsuccess = () => { out = r.result; };
-    t.oncomplete = () => resolve(out);
+    t.oncomplete = () => { if (mode === 'readwrite') tellTabs(); resolve(out); };
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error);
   }));
@@ -74,7 +78,7 @@ const DB = {
         (data[st] || []).forEach(o => s.put(o));
       };
     }
-    t.oncomplete = () => resolve();
+    t.oncomplete = () => { tellTabs(); resolve(); };
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error);
   })),

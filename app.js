@@ -528,7 +528,7 @@ function entriesByDate(days) {
 // Termine mit Uhrzeit in zeitlicher Reihenfolge, die ohne Uhrzeit danach wie gewohnt
 // Besondere Tage stehen immer oben im Tag
 const specialFirst = (a, b) => isSpecialE(b) - isSpecialE(a);
-const byTime = (a, b) => specialFirst(a, b) || (timeOf(a)?.from || '').localeCompare(timeOf(b)?.from || '99') || sortEntries(a, b);
+const byTime = (a, b) => specialFirst(a, b) || (timeOf(a)?.from || '99').localeCompare(timeOf(b)?.from || '99') || sortEntries(a, b);
 
 function sortEntries(a, b) {
   return statusRank(a) - statusRank(b) || noteById(a.noteId).title.localeCompare(noteById(b.noteId).title, 'de');
@@ -576,6 +576,7 @@ function renderProfiles() {
       <button class="btn ${has ? 'ghost' : 'primary'} wide" data-action="new-profile">${ICON.plus}${T('Neues Profil')}</button>
       <button class="link-btn" data-action="cloud-restore">${T('Profil aus Online-Sicherung zurückholen')}</button>
       <p class="fineprint">${T('Jedes Profil hat eigene Notizen und ein eigenes Tagebuch. Die Daten liegen auf diesem Gerät, mit Online-Sicherung zusätzlich in deinem privaten Speicher.')}</p>`}
+      <button class="link-btn" data-action="lang-switch" lang="${lang() === 'en' ? 'de' : 'en'}">${lang() === 'en' ? 'Auf Deutsch' : 'English'}</button>
       <a class="fineprint legal-link" href="datenschutz.html">${T('Datenschutz')}</a>
     </section>`;
 }
@@ -611,7 +612,7 @@ function renderApp() {
   appEl.innerHTML = `
     <a class="skip-link" href="#" data-action="skip-nav">${T('Zu den Bereichen')}</a>
     <header class="topbar">
-      <span class="topbar-title">${T({ calendar: 'Kalender', diary: 'Tagebuch', shared: 'Gemeinsam', notes: 'Notizen', map: 'Karte' }[S.view])}</span>
+      <${['diary', 'notes', 'map'].includes(S.view) ? 'h1' : 'span'} class="topbar-title">${T({ calendar: 'Kalender', diary: 'Tagebuch', shared: 'Gemeinsam', notes: 'Notizen', map: 'Karte' }[S.view])}</${['diary', 'notes', 'map'].includes(S.view) ? 'h1' : 'span'}>
       ${typeof searchBtnHTML === 'function' ? searchBtnHTML() : ''}
       ${typeof bellHTML === 'function' ? bellHTML() : ''}
       <button class="avatar-btn" data-action="profile-menu" aria-label="${T('Profil {n}: Einstellungen und Backup', { n: esc(p.name) })}${backupDue() ? T(', Backup empfohlen') : ''}">${avatar(p)}${backupDue() ? '<i class="due-dot" aria-hidden="true"></i>' : ''}</button>
@@ -2808,7 +2809,7 @@ function npDraftSave() {
   const f = npForm();
   if (!NP || !f || !S.profile || NP.closing) return;
   if (!npDirty()) { store.del(npDraftKey()); return; }
-  store.set(npDraftKey(), { at: Date.now(), noteId: NP.noteId, entryId: NP.entryId, entryDate: NP.entryDate, type: NP.type, date: NP.date, pairs: [...new FormData(f)].filter(([, v]) => typeof v === 'string') });
+  store.set(npDraftKey(), { at: Date.now(), noteId: NP.noteId, entryId: NP.entryId, entryDate: NP.entryDate, type: NP.type, date: NP.date, open: f.classList.contains('fd-open'), loc: NP.pendingLoc || null, share: !!NP.pendingShare, tpl: NP.tpl || null, pairs: [...new FormData(f)].filter(([, v]) => typeof v === 'string') });
 }
 function npDraftDrop() { clearTimeout(npDraftT); if (S.profile) store.del(npDraftKey()); }
 ['input', 'change'].forEach(t => document.addEventListener(t, ev => {
@@ -2826,6 +2827,10 @@ function npDraftRestore() {
   if (!modalLayer.hidden) closeModal();
   openNotePage({ noteId: d.noteId, entryId: d.entryId, date: d.date, type: d.type });
   if (!NP) return;
+  if (d.open || d.loc || d.share || d.tpl) {
+    Object.assign(NP, { fdOpen: !!d.open, pendingLoc: d.loc || null, pendingShare: !!d.share, tpl: tplById(d.tpl)?.id || null });
+    renderNotePage({ fresh: true });
+  }
   restoreForm(npForm(), d.pairs);
   npDraftSave();
   toast(T('Entwurf wiederhergestellt'));
@@ -2841,6 +2846,7 @@ function dupEntry(e) {
 
 function openNotePage({ noteId = null, entryId = null, date = null, type = null, time = null, tpl = null, dup = null } = {}) {
   flushDetails();
+  if (!$('.toast-undo')) hideToast(); // „… angelegt“ verdeckt sonst das Namensfeld
   let e = entryId ? entryById(entryId, noteId) : null;
   if (!e && noteId && noteById(noteId)) e = npDefaultEntry(noteById(noteId));
   const ret = document.activeElement;
@@ -3116,6 +3122,7 @@ function renderNotePage({ fresh = false, newEntry = false } = {}) {
     </div>
   </div>`;
   const f = npForm();
+  remindSync();
   // Neue Notiz aus einem Tag: das Datum ist schon eingetragen
   // Datum offen, wenn es gewählt wurde, der Tag es vorgibt oder ein Ort ein Datum braucht
   if (!n && (NP.fdOpen || NP.date || NP.pendingLoc)) f.classList.add('fd-open');
@@ -3216,7 +3223,17 @@ async function saveNotePageNow(f) {
   const fd = new FormData(f);
   if (!f.dataset.id && fd.get('ntype') === 'note' && !f.classList.contains('fd-open')) { fd.delete('date'); fd.delete('end'); fd.delete('efrom'); fd.delete('eto'); }
   const err = $('.np-err', pageLayer);
-  const fail = (msg, sel) => { err.textContent = T(msg); if (sel) f.querySelector(sel)?.focus(); else err.scrollIntoView({ block: 'nearest' }); };
+  // Die Seite kann inzwischen neu gezeichnet sein: Meldung und Feld immer frisch suchen
+  const fail = (msg, sel) => {
+    const box = $('.np-err', pageLayer) || err, el = sel && (npForm() || f).querySelector(sel);
+    box.id = 'np-err';
+    box.textContent = T(msg);
+    if (!el) { box.scrollIntoView({ block: 'nearest' }); return; }
+    el.setAttribute('aria-invalid', 'true');
+    el.setAttribute('aria-describedby', 'np-err');
+    el.addEventListener('input', () => { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); }, { once: true });
+    el.focus();
+  };
   err.textContent = '';
   const id = f.dataset.id || null;
   let n = id ? noteById(id) : null;
@@ -3317,7 +3334,7 @@ async function saveNotePageNow(f) {
   if (!noteChanged && !timeChanged && !dateChanged && !vDate && !whenChanged) { NP.ok = true; NP.same = true; if (!NP.closing) toast(T('Nichts geändert')); return; }
   let scope = null;
   // Auch ein schon gespeicherter Termin der laufenden Serie (z. B. der erste): fragen wie bei Apple und Google
-  const rFut = !!e && !e.virtual && !isRange(e) && e.date >= todayIso() && !!n.recur && ruleFor(n, e.date) === n.recur && occursRaw(n.recur, e.date)
+  const rFut = !!e && !e.virtual && (noteRO || !!readRecur(fd)) && !isRange(e) && e.date >= todayIso() && !!n.recur && ruleFor(n, e.date) === n.recur && occursRaw(n.recur, e.date)
     && !(evW && when.end) && (whenChanged || dateChanged || timeChanged);
   if (vDate || vTime || rFut) {
     if (noteRO) return fail('Diesen Eintrag kann nur {n} ändern.'.replace('{n}', n.shared?.owner || ''));
@@ -3357,8 +3374,8 @@ async function saveNotePageNow(f) {
     const cur = S.entries.find(x => x.id === e.id);
     if (cur) {
       const nn = noteById(cur.noteId);
-      if (cur.date !== when.date && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
-        nn.recur.skips = [...(nn.recur.skips || []), cur.date];
+      if (cur.date !== when.date && scope !== 'extra' && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
+        setSkip(nn, cur.date, true);
         await DB.put('notes', nn);
       }
       const moved = cur.date !== when.date;
@@ -3378,8 +3395,8 @@ async function saveNotePageNow(f) {
     if (cur) {
       // Kommt der alte Tag aus der Wiederholung, wird er übersprungen, sonst taucht er wieder auf
       const nn = noteById(cur.noteId);
-      if (nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
-        nn.recur.skips = [...(nn.recur.skips || []), cur.date];
+      if (scope !== 'extra' && nn?.recur && occursRaw(nn.recur, cur.date) && !(nn.recur.skips || []).includes(cur.date)) {
+        setSkip(nn, cur.date, true);
         await DB.put('notes', nn);
       }
       cur.date = newDate;
@@ -3418,6 +3435,20 @@ function remindField(n) {
     </select>
     <small class="help remind-help">${esc(remindHelp())}</small></div>`;
 }
+// Ohne Uhrzeit wird um 9:00 erinnert: Minuten vorher ergeben dann keinen Sinn
+function remindSync() {
+  const f = npForm(), s = $('.remind-sel', pageLayer);
+  if (!f || !s) return;
+  const type = f.querySelector('[name=ntype]:checked')?.value || f.querySelector('[name=ntype]')?.value || NP?.type;
+  const all = type === 'special' || ['allday', 'eall'].some(k => f.querySelector(`[name=${k}]`)?.checked);
+  s.querySelectorAll('option').forEach(o => {
+    const m = Number(o.value);
+    if (o.value === '') return;
+    if (m === 0) o.textContent = T(all ? 'Am selben Tag um 9:00' : 'Zur Startzeit');
+    else if (m < 1440) o.hidden = o.disabled = all && !o.selected;
+  });
+}
+document.addEventListener('change', ev => { if (ev.target.closest?.('#page-layer')) remindSync(); });
 async function setRemind(noteId, min) {
   const m = remindMap();
   if (Number.isInteger(min)) m[noteId] = min; else delete m[noteId];
@@ -3440,6 +3471,8 @@ function remindAt(x, min) {
   const d = parse(x.date);
   if (t) {
     const st = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(t.from.slice(0, 2)), Number(t.from.slice(3))).getTime();
+    // Ganze Tage nach dem Kalender, sonst liegt die Erinnerung über die Zeitumstellung eine Stunde daneben
+    if (min >= 1440 && min % 1440 === 0) { const w = new Date(st); w.setDate(w.getDate() - min / 1440); return { at: w.getTime(), until: st + 30 * 60000, t }; }
     return { at: st - min * 60000, until: st + 30 * 60000, t };
   }
   return { at: new Date(d.getFullYear(), d.getMonth(), d.getDate() - Math.floor(min / 1440), 9, 0).getTime(), until: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59).getTime(), t: null };
@@ -3684,7 +3717,12 @@ function overdueList() {
 // Ist heute nichts mehr offen: was als Nächstes kommt (wie Apples „Als Nächstes“)
 function nextUp() {
   const t = todayIso();
-  return [...S.entries.filter(e => e.date > t && eStatus(e) === 'planned'), ...recurringOpen().filter(e => e.date > t)]
+  // Auch Serien, deren heutiger Termin schon vorbei ist: das nächste Vorkommen ab morgen
+  const series = S.notes.filter(n => n.recur).map(n => {
+    for (let d = t, i = 0; i < 60 && (d = nextOccNote(n, d)); i++) { const v = virtualFor(n, d); if (v) return v; }
+    return null;
+  }).filter(Boolean);
+  return [...S.entries.filter(e => e.date > t && eStatus(e) === 'planned'), ...series]
     .filter(e => noteById(e.noteId))
     .sort((a, b) => a.date.localeCompare(b.date) || byTime(a, b))[0] || null;
 }
@@ -4079,15 +4117,20 @@ async function editProfile() {
 }
 
 async function removeProfile(p, { undo }) {
+  // Ein laufender Abgleich darf nicht mitten hinein schreiben
+  leaving.add(p.id);
+  while (cloudBusy) await cloudBusy.catch(() => {});
   const snap = undo ? await DB.snapshotProfile(p.id) : null;
-  await DB.del('profiles', p.id); // zuerst das Profil, damit nie ein leeres Profil übrig bleibt
-  await DB.replaceProfileData(p.id);
-  store.del('hk.lastProfile');
   // Auch die Anmeldung (und den Schlüssel der Verschlüsselung) von diesem Gerät nehmen, nicht nur die Daten
-  const keys = [acctKey(p.id), tombKey(p.id), pcfgKey(p.id), shareKey(p.id), bellKey(p.id)];
+  const keys = [acctKey(p.id), tombKey(p.id), pcfgKey(p.id), shareKey(p.id), bellKey(p.id), `hk.npDraft.${p.id}`, `hk.subs.${p.id}`];
   const saved = keys.map(k => [k, store.get(k, null)]), session = acct(p.id);
   if (session && typeof pushOff === 'function') await pushOff(p.id).catch(() => {});
+  // Ohne Gelöscht-Markierungen: Vom Gerät genommen heißt nicht im Konto gelöscht
+  await rawBulk('profiles', { del: [p.id] }); // zuerst das Profil, damit nie ein leeres Profil übrig bleibt
+  await rawReplace(p.id);
+  store.del('hk.lastProfile');
   keys.forEach(k => store.del(k));
+  leaving.delete(p.id);
   store.del(`hk.pin.${p.id}`);
   setStay(p.id, false);
   store.del(`hk.diaryLock.${p.id}`);
@@ -4098,8 +4141,8 @@ async function removeProfile(p, { undo }) {
   render();
   const gmGone = () => { if (session) acctEnd(session); return typeof gmWipe === 'function' ? gmWipe(p.id) : null; };
   toast(T('Profil „{n}“ gelöscht', { n: p.name }), snap && (async () => {
-    await DB.put('profiles', p);
-    await DB.replaceProfileData(p.id, snap);
+    await rawPut('profiles', p);
+    await rawReplace(p.id, snap);
     for (const [k, v] of saved) if (v !== null) store.set(k, v);
     await loadProfiles();
     if (S.screen === 'profiles') render();
@@ -4122,13 +4165,17 @@ async function deleteProfile() {
 }
 
 async function forgotPin() {
-  const p = S.lockTarget;
+  const p = S.lockTarget, a = typeof acct === 'function' && acct(p.id);
   const ok = await confirmDialog({
     title: 'PIN vergessen?',
-    text: `${T('Ohne PIN lässt sich „{n}“ nicht mehr öffnen. Du kannst das Profil nur löschen und neu anlegen. Alle Daten dieses Profils gehen dabei verloren. Direkt danach kannst du das Löschen noch rückgängig machen.', { n: p.name })} ${typeof pCloud === 'function' && pCloud(p.id)?.enabled ? T('Die Online-Sicherung bleibt erhalten. Zurückholen bringt aber auch die alte PIN zurück.') : T('Hast du ein Backup gespeichert, kannst du es im neuen Profil über „Backup-Datei wiederherstellen“ zurückholen.')}`,
-    ok: 'Profil löschen',
+    text: a ? T('Deine Daten liegen auch in deinem Konto. Zum Anmelden brauchst du aber dieselbe PIN, auch auf anderen Geräten. Probier deshalb zuerst weiter, ob sie dir einfällt. Du kannst „{n}“ von diesem Gerät nehmen: Das Konto bleibt bestehen, und mit {h} und deiner PIN meldest du dich wieder an. Was noch nicht abgeglichen ist, wird vorher noch hochgeladen, wenn du online bist.', { n: p.name, h: a.login || a.handle }) : `${T('Ohne PIN lässt sich „{n}“ nicht mehr öffnen. Du kannst das Profil nur löschen und neu anlegen. Alle Daten dieses Profils gehen dabei verloren. Direkt danach kannst du das Löschen noch rückgängig machen.', { n: p.name })} ${typeof pCloud === 'function' && pCloud(p.id)?.enabled ? T('Die Online-Sicherung bleibt erhalten. Zurückholen bringt aber auch die alte PIN zurück.') : T('Hast du ein Backup gespeichert, kannst du es im neuen Profil über „Backup-Datei wiederherstellen“ zurückholen.')}`,
+    ok: a ? 'Von diesem Gerät nehmen' : 'Profil löschen',
   });
   if (!ok) return;
+  if (a && navigator.onLine) {
+    toast('Wird noch abgeglichen …');
+    await Promise.race([cloudSync(p.id).catch(() => {}), new Promise(r => setTimeout(r, 8000))]);
+  }
   await removeProfile(p, { undo: true });
 }
 
@@ -4396,7 +4443,7 @@ async function importBackup(file) {
   });
   if (!ok) return;
   const noteMap = new Map();
-  const notes = data.notes.map(n => { const id = uid(); noteMap.set(n.id, id); return { id, profileId: p.id, title: cutStr(n.title || 'Ohne Namen', 60), color: COLORS.some(c => c[0] === n.color) ? n.color : nextColor(), recur: validRecur(n.recur), recurPast: (Array.isArray(n.recurPast) ? n.recurPast.map(validRecur).filter(Boolean) : []), ...(n.pause === true ? { pause: true } : {}), ...(TYPES.includes(n.type) ? { type: n.type } : {}), ...(typeof n.text === 'string' && n.text.trim() ? { text: n.text.slice(0, DETAILS_MAX) } : {}), ...(Number.isInteger(n.born) && n.born >= 1900 && n.born <= new Date().getFullYear() ? { born: n.born } : {}), ...(validLink(n.link) ? { link: validLink(n.link) } : {}), ...(typeof validWho === 'function' && validWho(n.who) ? { who: validWho(n.who) } : {}), createdAt: n.createdAt || Date.now() }; });
+  const notes = data.notes.map(n => { const id = uid(); noteMap.set(n.id, id); return { id, profileId: p.id, title: cutStr(n.title || 'Ohne Namen', 60), color: COLORS.some(c => c[0] === n.color) ? n.color : nextColor(), recur: validRecur(n.recur), recurPast: (Array.isArray(n.recurPast) ? n.recurPast.map(validRecur).filter(Boolean) : []), ...(n.pause === true ? { pause: true } : {}), ...(TYPES.includes(n.type) ? { type: n.type } : {}), ...(typeof n.text === 'string' && n.text.trim() ? { text: n.text.slice(0, DETAILS_MAX) } : {}), ...(Number.isInteger(n.born) && n.born >= 1900 && n.born <= new Date().getFullYear() ? { born: n.born } : {}), ...(validLink(n.link) ? { link: validLink(n.link) } : {}), ...(typeof validWho === 'function' && validWho(n.who) ? { who: validWho(n.who) } : {}), ...(typeof n.tpl === 'string' ? { tpl: n.tpl.slice(0, 80) } : {}), createdAt: n.createdAt || Date.now() }; });
   const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
   const entries = data.entries.filter(e => noteMap.has(e.noteId) && isDate(e.date)).map(e => ({ id: uid(), profileId: p.id, noteId: noteMap.get(e.noteId), date: e.date, ...(isDate(e.end) && e.end > e.date ? { end: e.end } : {}), ...(validLoc(e.loc) ? { loc: validLoc(e.loc) } : {}), ...(!(isDate(e.end) && e.end > e.date) && validTime(e.time) ? { time: validTime(e.time), timeAt: e.timeAt || Date.now() } : {}), ...(isDate(e.end) && rtimeOf(e) ? { rtime: rtimeOf(e) } : {}), status: e.status === 'planned' ? 'planned' : 'done', ...(e.occ === true ? { occ: true } : {}), ...(typeof e.details === 'string' && e.details.trim() ? { details: e.details.slice(0, DETAILS_MAX), detailsAt: e.detailsAt || Date.now() } : {}), createdAt: e.createdAt || Date.now() }));
   const diary = (data.diary || []).filter(d => isDate(d.date)).map(d => ({ id: `${p.id}|${d.date}`, profileId: p.id, date: d.date, text: String(d.text || ''), ...(validLoc(d.loc) ? { loc: validLoc(d.loc) } : {}), mediaCount: 0, updatedAt: Date.now(), textAt: Date.now(), locAt: Date.now() }));
@@ -6181,7 +6228,14 @@ function toast(msg, undo, later) {
       toast('Wiederhergestellt');
     }, { once: true });
   }
-  toastTimer = setTimeout(() => { toastGone(el); flushToastLater(); }, undo ? 10000 : 3500);
+  toastRun(() => { toastGone(el); flushToastLater(); }, undo ? 10000 : 3500);
+}
+// Solange der Knopf in der Meldung den Fokus oder die Maus hat, bleibt sie stehen
+let toastEnd = null;
+function toastRun(fn, ms) { toastEnd = { fn, ms }; clearTimeout(toastTimer); toastTimer = setTimeout(fn, ms); }
+for (const [on, off] of [['focusin', 'focusout'], ['pointerenter', 'pointerleave']]) {
+  $('#toast').addEventListener(on, () => { if ($('.toast-undo')) clearTimeout(toastTimer); });
+  $('#toast').addEventListener(off, () => { if ($('#toast').classList.contains('show') && $('.toast-undo') && toastEnd) toastRun(toastEnd.fn, toastEnd.ms); });
 }
 
 // Meldung mit einem Knopf (z. B. „Öffnen“)
@@ -6193,7 +6247,7 @@ function toastAct(msg, label, fn) {
   el.innerHTML = `<span>${esc(msg)}</span><button class="toast-undo">${T(label)}</button>`;
   el.classList.add('show');
   $('.toast-undo', el).addEventListener('click', () => { toastGone(el); fn(); }, { once: true });
-  toastTimer = setTimeout(() => toastGone(el), 9000);
+  toastRun(() => toastGone(el), 9000);
 }
 // Ausblenden und danach leeren, damit „Rückgängig“ nicht per Tab oder Screenreader nachwirkt
 let toastGoneT = 0;
@@ -7551,7 +7605,7 @@ const actions = {
   'delete-entry': el => deleteEntry(el.dataset.id),
   'entry-loc': el => entryLoc(el.dataset.id),
   'np-new-loc': async () => {
-    const l = await pickLocation({ title: T('Standort für die neue Notiz'), current: NP?.pendingLoc || null });
+    const l = await pickLocation({ title: T('Ort für den neuen Eintrag'), current: NP?.pendingLoc || null });
     if (l === null || !NP) return;
     NP.pendingLoc = l === 'remove' ? null : l;
     renderNotePage();
@@ -7618,8 +7672,19 @@ const actions = {
     // Auf dem Handy nicht sofort die Tastatur öffnen: erst beim Antippen des Textfelds
     if (S.dayTab === 'diary' && !matchMedia('(pointer: coarse)').matches) $('#diary-text')?.focus({ preventScroll: true });
   },
+  'lang-switch': () => { setLang(lang() === 'en' ? 'de' : 'en'); render(); },
   'plan-open': el => showEntryInList(el.dataset.id),
   // Tagesplan: „Termin hinzufügen“ und Tippen auf eine Stunde öffnen gleich einen neuen Termin an diesem Tag
+  // Zum nächsten Termin außerhalb des sichtbaren Ausschnitts
+  'plan-more': el => {
+    const sc = $('#dp-scroll'), up = el.dataset.dir === 'up', top = sc.scrollTop, bottom = top + sc.clientHeight;
+    const evs = [...sc.querySelectorAll('.dp-ev')].sort((a, b) => a.offsetTop - b.offsetTop);
+    const b = up ? evs.filter(x => x.offsetTop + x.offsetHeight <= top + 4).pop() : evs.find(x => x.offsetTop >= bottom - 4);
+    if (!b) return;
+    sc.scrollTop = Math.max(0, b.offsetTop - 40);
+    planMore();
+    b.focus({ preventScroll: true });
+  },
   'plan-add': () => openNotePage({ date: S.selected, type: 'event' }),
   'plan-hour': el => {
     const h = Number(el.dataset.h);

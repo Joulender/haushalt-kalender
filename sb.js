@@ -160,13 +160,23 @@ async function e2eUnwrap(pass, sealed) {
     return bytesToB64(await decryptBytes(kek, b64ToBytes(sealed.wk)));
   } catch { return null; }
 }
+const E2E_ZIP = 4e6;
+const pipeBytes = async (b, s) => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(s)).arrayBuffer());
 async function e2eSeal(pid, doc) {
   const k = acct(pid).e2e;
-  const ct = await encryptBytes(k.dk, textBytes(JSON.stringify(doc)));
-  return { e2e: 1, kdf: k.kdf, wk: k.wk, since: k.since, ...(k.rk ? { rk: k.rk } : {}), ct: bytesToB64(ct), savedAt: doc.savedAt };
+  // Verschlüsselt wächst alles um ein Drittel und lässt sich nicht mehr verkleinern: Große Daten vorher packen
+  let bytes = textBytes(JSON.stringify(doc)), z = 0;
+  if (bytes.length > E2E_ZIP && typeof CompressionStream === 'function') { bytes = await pipeBytes(bytes, new CompressionStream('gzip')); z = 1; }
+  const ct = await encryptBytes(k.dk, bytes);
+  return { e2e: 1, kdf: k.kdf, wk: k.wk, since: k.since, ...(k.rk ? { rk: k.rk } : {}), ct: bytesToB64(ct), ...(z ? { z } : {}), savedAt: doc.savedAt };
 }
 async function e2eOpenWith(dk, sealed) {
-  return JSON.parse(new TextDecoder().decode(await decryptBytes(dk, b64ToBytes(sealed.ct))));
+  let b = new Uint8Array(await decryptBytes(dk, b64ToBytes(sealed.ct)));
+  if (b[0] === 0x1f && b[1] === 0x8b) {
+    if (typeof DecompressionStream !== 'function') throw new CloudError(T('Dieser Browser ist zu alt, um deine Daten zu öffnen. Bitte aktualisiere ihn.'), 426);
+    b = await pipeBytes(b, new DecompressionStream('gzip'));
+  }
+  return JSON.parse(new TextDecoder().decode(b));
 }
 // Verschlüsselte Fassung vom Server öffnen. Ohne passenden Schlüssel (neues Gerät, auf einem anderen Gerät neu
 // eingeschaltet): nichts hochladen, sondern nach dem Passwort fragen.
@@ -179,7 +189,7 @@ async function e2eOpen(pid, sealed) {
       if (acct(pid).e2eNew) patchAcct(pid, { lastHash: null });
       else if (acct(pid).e2e.wk !== sealed.wk || acct(pid).e2e.rk?.wk !== sealed.rk?.wk) patchAcct(pid, { e2e: { ...acct(pid).e2e, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since, rk: sealed.rk || null } });
       return doc;
-    } catch { /* anderer Schlüssel: Passwort nötig */ }
+    } catch (e) { if (e instanceof CloudError) throw e; /* sonst anderer Schlüssel: Passwort nötig */ }
   }
   // Gerade ausgeschaltet: Der alte Schlüssel liest die letzte verschlüsselte Fassung noch (nur lesen, hochgeladen wird
   // unverschlüsselt). Wurde woanders mit neuem Passwort eingeschaltet, passt er nicht: dann nach dem Passwort fragen.
@@ -471,6 +481,10 @@ function serverDoc(profile, snap) {
   doc.profile = { ...doc.profile, pin: null }; // die PIN bleibt auf dem Gerät
   // Dateien, die sich hier nicht laden ließen, bleiben in der Liste: Sonst fände sie kein Gerät mehr
   const have = new Set(doc.media.map(m => m.id));
+  // Der zuletzt abgeglichene Stand geteilter Termine reist mit: Sonst hält ein zweites eigenes Gerät eine alte Fassung für eine neue Änderung
+  const sh = sharedIds(doc.notes, doc.entries), st = shareState(profile.id);
+  const list = Object.keys(st).filter(id => sh.has(id) && st[id]?.base && st[id].rev).sort();
+  if (list.length) doc.shares = Object.fromEntries(list.map(id => [id, { rev: st[id].rev, base: canon(st[id].base) }]));
   doc.media.push(...(acct(profile.id)?.mediaLost || []).filter(m => !have.has(m.id) && !doc.deleted[m.id]));
   return doc;
 }
@@ -505,6 +519,7 @@ async function acctSync(pid, depth = 0) {
       else if (data && acct(pid).e2e && await e2eOffValid(pid, data.e2eOff)) patchAcct(pid, { e2e: null, e2eOld: acct(pid).e2e, e2eOffProof: data.e2eOff, lastHash: null, mediaDone: [] });
       if (data) {
         await mergeRemote(pid, data, null, async m => sbMedia(pid, 'GET', m.id), ids => patchAcct(pid, { mediaDone: [...new Set([...(acct(pid).mediaDone || []), ...ids])] }));
+        await mergeShareState(pid, data.shares);
       }
       patchAcct(pid, { rev: r?.rev || 0, lastHash: null });
       profile = await DB.get('profiles', pid);
@@ -543,6 +558,7 @@ async function acctSync(pid, depth = 0) {
       patchAcct(pid, { mediaDone: [...done] });
     }
     // 3. Eigene Fassung hochladen, wenn sich etwas geändert hat
+    const t0 = Date.now();
     const doc = serverDoc(profile, await DB.snapshotProfile(pid));
     const hash = await sha256Hex(textBytes(JSON.stringify(doc)));
     if (hash !== acct(pid).lastHash) {
@@ -556,6 +572,7 @@ async function acctSync(pid, depth = 0) {
       const same = acct(pid).e2e?.wk === k0?.wk && acct(pid).e2e?.rk?.wk === k0?.rk?.wk;
       patchAcct(pid, { rev: res.rev, lastHash: same ? hash : null, e2eNew: !same });
     }
+    patchAcct(pid, { mergedAt: t0 }); // alles bis hierhin kennt der Server: nur spätere eigene Änderungen können sich mit anderen überschneiden
     // Name und Farbe für Einladungen aktuell halten
     if (acct(pid).name !== profile.name || acct(pid).color !== profile.color) {
       await sbRpc(pid, 'set_account', { p_name: profile.name, p_color: profile.color });
@@ -637,10 +654,14 @@ function wireIdMode() {
   f.querySelectorAll('input[name="idmode"]').forEach(r => r.addEventListener('change', sync));
 }
 
+// Die ersten PINs, die jemand ausprobieren würde
+const easyPin = p => /^(\d)\1+$/.test(p) || '01234567890'.includes(p) || '09876543210'.includes(p);
+const EASY_PIN = 'Diese PIN ist zu leicht zu erraten. Nimm keine Reihe und nicht sechsmal dieselbe Ziffer.';
 function acctFieldsError(fd) {
   const pin = fd.get('pin') || '', pin2 = fd.get('pin2') || '';
   // Fehler stehen direkt am betroffenen Feld ({ field, msg }), nicht unten im Fenster
   if (!new RegExp(`^\\d{${PIN_LEN}}$`).test(pin)) return { field: 'pin', msg: T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN }) };
+  if (easyPin(pin)) return { field: 'pin', msg: EASY_PIN };
   if (pin !== pin2) return { field: 'pin2', msg: 'Die beiden PINs stimmen nicht überein.' };
   if (fd.has('email')) { const em = emailError(emailNorm(fd.get('email'))); if (em) return { field: 'email', msg: em }; }
   if (fd.get('idmode') === 'own') { const e = handleError((fd.get('handle') || '').trim()); if (e) return { field: 'handle', msg: e }; }
@@ -1042,6 +1063,7 @@ async function acctPinDialog() {
     validate: async f => {
       const n = f.get('new') || '';
       if (!/^\d{6}$/.test(n)) return T('Die PIN muss aus genau {n} Ziffern bestehen.', { n: PIN_LEN });
+      if (easyPin(n)) return T(EASY_PIN);
       if (n !== f.get('new2')) return 'Die beiden PINs stimmen nicht überein.';
       if (!navigator.onLine) return 'Zum Ändern der PIN brauchst du Internet.';
       try { res = await sbAccount({ action: 'pin', pin: f.get('pin') || '', newPin: n }, await sbToken(pid)); } catch (err) { return err.message; }
@@ -1175,6 +1197,20 @@ async function acctDeleteDialog() {
 const shareKey = pid => `hk.share.${pid}`;
 const shareState = pid => store.get(shareKey(pid), {});
 const setShareState = (pid, st) => store.set(shareKey(pid), st);
+const sharedIds = (notes, entries) => new Set([...notes.flatMap(n => [n.shared?.id, n.share?.id]), ...entries.flatMap(e => [e.shared, e.share?.id])].filter(Boolean));
+// Gemeinsamen Stand von einem anderen eigenen Gerät übernehmen, wenn er neuer ist
+async function mergeShareState(pid, shares) {
+  if (!shares || typeof shares !== 'object') return;
+  const ids = sharedIds(await DB.byProfile('notes', pid), await DB.byProfile('entries', pid));
+  const st = shareState(pid);
+  let ch = false;
+  for (const [id, x] of Object.entries(shares)) {
+    if (!ids.has(id) || !x?.base || !Number.isFinite(x.rev) || x.rev <= (st[id]?.base ? st[id].rev || 0 : 0)) continue;
+    st[id] = { ...(st[id] || {}), rev: x.rev, base: x.base };
+    ch = true;
+  }
+  if (ch) setShareState(pid, st);
+}
 const SH = { pid: null, owned: [], member: [] }; // letzte Antwort des Servers für das offene Profil
 const contactsKey = pid => `hk.contacts.${pid}`;
 
@@ -1223,6 +1259,7 @@ function shareData(kind, t) {
 // Drei-Wege-Zusammenführung: geändert hat, wer von der letzten gemeinsamen Fassung abweicht. Haben beide geändert, gewinnt dieses Gerät.
 function merge3(kind, base, local, server, fields) {
   const out = { ...server };
+  base = base || {};
   for (const f of SHARED_FIELDS[kind]) {
     const mine = fields.includes(f) && !eq(local?.[f], base?.[f]);
     out[f] = mine ? local[f] : server[f];
@@ -1384,7 +1421,7 @@ async function sharesSync(pid) {
   if (!a) return;
   const res = await sbRpc(pid, 'sync_shares');
   if (!res) return;
-  const st = shareState(pid);
+  const st = shareState(pid), basis = x => JSON.stringify(Object.keys(x).sort().map(id => [id, x[id].rev, canon(x[id].base)])), before = basis(st);
   let notes = await DB.byProfile('notes', pid), entries = await DB.byProfile('entries', pid);
   let changed = false;
   const notices = [];
@@ -1455,6 +1492,7 @@ async function sharesSync(pid) {
     changed = true;
   }
   setShareState(pid, st);
+  if (basis(st) !== before && S.profile?.id === pid) cloudSoon(); // neuer gemeinsamer Stand: auch den eigenen anderen Geräten mitgeben
   addNotices(pid, notices);
   if (S.profile?.id === pid) {
     SH.pid = pid; SH.owned = res.owned || []; SH.member = res.member || [];
@@ -1470,7 +1508,7 @@ async function syncOne(pid, s, t, st, owner) {
   const prev = st[s.id];
   const fields = owner ? SHARED_FIELDS[s.kind] : s.can_edit ? EDIT_FIELDS[s.kind] : [];
   let merged;
-  if (!prev?.base) merged = owner ? { ...s.data, ...local } : s.data;
+  if (!prev?.base) merged = owner && !(s.rev > 1) ? { ...s.data, ...local } : s.data; // schon geändert und dieses Gerät kennt den Stand nicht: der Server gilt
   else merged = merge3(s.kind, prev.base, local, s.data, fields);
   let changed = false;
   if (!eq(pick(merged, s.kind), pick(local, s.kind))) changed = await applyShare(pid, s.kind, t, merged);

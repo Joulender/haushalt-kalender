@@ -1,9 +1,9 @@
 // Offline-Unterstützung: zuerst Netzwerk, sonst Cache. Dateien unter lib/ zuerst aus dem Cache.
-const CACHE = 'hk-v77';
+const CACHE = 'hk-v78';
 const SHELL = ['./', 'index.html', 'style.css', 'theme.js', 'i18n.js', 'config.js', 'db.js', 'holidays.js', 'app.js', 'sync.js', 'sb.js', 'gm.js', 'extras.js', 'extras.css', 'datenschutz.html', 'lib/leaflet.js', 'lib/leaflet.css', 'lib/world.json', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {

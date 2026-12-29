@@ -1,7 +1,8 @@
 // Sprache der App: Deutsch (Standard) oder Englisch. Gilt pro Profil, vor der Profilwahl die zuletzt genutzte.
 // Alle Texte stehen im Code auf Deutsch, T() liefert bei Englisch die Übersetzung aus EN.
 const LANG = { cur: 'de', miss: new Set() };
-try { if (localStorage.getItem('hk.lang') === 'en') LANG.cur = 'en'; } catch { /* ohne Speicher: Deutsch */ }
+// Beim allerersten Start gilt die Sprache des Geräts: Deutsch für deutschsprachige, sonst Englisch
+try { const l = localStorage.getItem('hk.lang'); if (l ? l === 'en' : !/^de\b/i.test(navigator.language || 'de')) LANG.cur = 'en'; } catch { /* ohne Speicher: Deutsch */ }
 document.documentElement.lang = LANG.cur;
 
 const lang = () => LANG.cur;
@@ -1784,4 +1785,13 @@ const EN = {
   "75. Jahrestag des Volksaufstands": "75th anniversary of the 1953 uprising",
   "Tag der Befreiung": "Liberation Day",
   "Vergangene Termine kommen als erledigt, kommende als geplant. Übliche Wiederholungen bleiben Wiederholungen. Andere, etwa „jeden 2. Dienstag“, kommen als einzelne Termine für das nächste Jahr. Ein Ort steht danach in den Details. Was schon da ist, wird nicht doppelt eingetragen.": "Past events are added as done, upcoming ones as planned. Common repeats stay repeats. Others, such as “every 2nd Tuesday”, are added as single events for the next year. A location is then shown in the details. Anything already there is not added twice.",
+  "Auf zwei Geräten gleichzeitig geändert: Beide Texte wurden zusammengefügt.": "Changed on two devices at once: both texts were combined.",
+  "Dieser Browser ist zu alt, um deine Daten zu öffnen. Bitte aktualisiere ihn.": "This browser is too old to open your data. Please update it.",
+  "Deine Daten liegen auch in deinem Konto. Zum Anmelden brauchst du aber dieselbe PIN, auch auf anderen Geräten. Probier deshalb zuerst weiter, ob sie dir einfällt. Du kannst „{n}“ von diesem Gerät nehmen: Das Konto bleibt bestehen, und mit {h} und deiner PIN meldest du dich wieder an. Was noch nicht abgeglichen ist, wird vorher noch hochgeladen, wenn du online bist.": "Your data is also in your account. But signing in needs the same PIN, on other devices too. So first keep trying to remember it. You can take “{n}” off this device: the account stays, and you sign in again with {h} and your PIN. Anything not synced yet is uploaded first if you are online.",
+  "Von diesem Gerät nehmen": "Take off this device",
+  "Wird noch abgeglichen …": "Syncing first …",
+  "Am selben Tag um 9:00": "On the day at 9:00",
+  "Ort für den neuen Eintrag": "Place for the new entry",
+  "Dein Tagebuch ist gesperrt und wurde nicht durchsucht.": "Your diary is locked and was not searched.",
+  "Diese PIN ist zu leicht zu erraten. Nimm keine Reihe und nicht sechsmal dieselbe Ziffer.": "This PIN is too easy to guess. Avoid sequences and repeating one digit.",
 };
