@@ -663,10 +663,10 @@ async function subPlan(sub, text) {
     if (entries.size >= SUB_MAX) return;
     if ((end || date) < from || date > to) return;
     const nid = `sub-${sub.id}-${await subHash(it.title.toLowerCase())}`;
-    if (!notes.has(nid)) notes.set(nid, { title: it.title, time: !!it.time });
+    if (!notes.has(nid)) notes.set(nid, { title: it.title, time: !!(it.time || it.rtime) });
     const time = end ? null : it.time || null;
-    const id = `sub-${sub.id}-${await subHash(JSON.stringify([nid, date, end, time, it.details || '']))}`;
-    entries.set(id, { id, noteId: nid, date, end, time, details: it.details || '' });
+    const id = `sub-${sub.id}-${await subHash(JSON.stringify([nid, date, end, time, it.details || '', ...(end && it.rtime ? [it.rtime] : [])]))}`;
+    entries.set(id, { id, noteId: nid, date, end, time, rtime: end ? it.rtime || null : null, details: it.details || '' });
   };
   for (const it of items) {
     if (!it.rule) { await add(it, it.date, it.end || null); continue; }

@@ -855,6 +855,8 @@ async function acctBringHome(res, pin) {
         ...todayOf(prof),
         ...(prof.travel ? { travel: prof.travel } : {}),
         ...(Array.isArray(prof.tpls) ? { tpls: mergeTpls(prof.tpls, []) } : {}),
+        ...(Array.isArray(prof.friends) ? { friends: mergeFriends(prof.friends, []) } : {}),
+        ...(Array.isArray(prof.fcats) ? { fcats: mergeFcats(prof.fcats, []) } : {}),
       };
       await rawPut('profiles', profile);
       await rawReplace(pid, {
@@ -1164,10 +1166,10 @@ const contactsKey = pid => `hk.contacts.${pid}`;
 
 // details: nur wenn die einladende Person „Details teilen“ eingeschaltet hat, sonst null
 // Art und Geburtsjahr bestimmt nur, wem die Notiz gehört (deshalb nicht in EDIT_FIELDS)
-const SHARED_FIELDS = { entry: ['title', 'date', 'end', 'time', 'loc', 'details', 'type', 'born', 'link', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'type', 'born', 'text', 'link', 'who'] };
+const SHARED_FIELDS = { entry: ['title', 'date', 'end', 'time', 'rtime', 'loc', 'details', 'type', 'born', 'link', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'type', 'born', 'text', 'link', 'who'] };
 // Mitändern dürfen bei einem einzelnen Termin Datum, Uhrzeit und Ort; den Namen ändert nur, wem die Notiz gehört
 // „Wer ist dran?“ dürfen alle mit Bearbeiten-Recht ändern
-const EDIT_FIELDS = { entry: ['date', 'end', 'time', 'loc', 'details', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'text', 'who'] };
+const EDIT_FIELDS = { entry: ['date', 'end', 'time', 'rtime', 'loc', 'details', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'text', 'who'] };
 // Übersprungene Tage einer Serie bleiben persönlich
 const noSkips = r => (r ? (({ skips, ...rest }) => rest)(r) : null);
 const eq = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -1199,7 +1201,7 @@ function shareData(kind, t) {
   const e = t.entry;
   // Eigener Termin: die Details nur, wenn geteilt. Kopie: die geteilten Details (die privaten bleiben auf dem Gerät).
   const details = t.copy ? (typeof e.sdetails === 'string' ? e.sdetails : null) : e.dShare ? e.details || '' : null;
-  return { title: t.note.title, color: t.note.color, date: e.date, end: e.end || null, time: e.time || null, loc: e.loc || null, details, ...meta };
+  return { title: t.note.title, color: t.note.color, date: e.date, end: e.end || null, time: e.time || null, rtime: rtimeOf(e), loc: e.loc || null, details, ...meta };
 }
 
 // Drei-Wege-Zusammenführung: geändert hat, wer von der letzten gemeinsamen Fassung abweicht. Haben beide geändert, gewinnt dieses Gerät.
@@ -1274,6 +1276,7 @@ function cleanShare(kind, d) {
   out.date = isDay(d.date) ? d.date : null;
   out.end = out.date && isDay(d.end) && d.end > out.date ? d.end : null;
   out.time = out.end ? null : validTime(d.time);
+  out.rtime = rtimeOf({ date: out.date, end: out.end, rtime: d.rtime });
   out.loc = validLoc(d.loc);
   out.details = typeof d.details === 'string' ? d.details.slice(0, 4000) : null;
   return out;
@@ -1311,7 +1314,7 @@ async function applyShare(pid, kind, t, data) {
       e[`${df}At`] = Date.now();
       eChanged = true;
     }
-    for (const f of ['date', 'end', 'time', 'loc']) {
+    for (const f of ['date', 'end', 'time', 'rtime', 'loc']) {
       if (f === 'date' && !data.date) continue;
       if (eq(e[f], data[f])) continue;
       if (data[f] == null) delete e[f]; else e[f] = data[f];
@@ -1340,6 +1343,7 @@ async function makeCopy(pid, s) {
     const e = { id: copyEntryId(s.id, pid), profileId: pid, noteId: note.id, date: d.date, status: 'planned', createdAt: Date.now(), shared: s.id };
     if (d.end && d.end > d.date) e.end = d.end;
     if (d.time) { e.time = d.time; e.timeAt = Date.now(); }
+    if (d.rtime) e.rtime = d.rtime;
     if (d.loc) { e.loc = d.loc; e.locAt = Date.now(); }
     if (d.details != null) { e.sdetails = d.details; e.sdetailsAt = Date.now(); }
     await DB.put('entries', e);

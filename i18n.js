@@ -1771,4 +1771,6 @@ const EN = {
   "Das Tagebuch": "The diary entry",
   "Der Text": "The text",
   "Der Beitrag": "The post",
+  "Achtung: Ein geteilter Termin wird dabei für die anderen abgesagt oder verlassen.": "Careful: one shared appointment will be cancelled for the others, or you’ll leave it.",
+  "Achtung: {n} geteilte Termine werden dabei für die anderen abgesagt oder verlassen.": "Careful: {n} shared appointments will be cancelled for the others, or you’ll leave them.",
 };

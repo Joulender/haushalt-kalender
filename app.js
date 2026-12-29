@@ -175,15 +175,21 @@ async function moveOccurrence(noteId, ds, { all = false, date = null, time } = {
     if (date) {
       x.start = nd; x.anchor = nd;
       if (x.freq === 'weekly') x.days = [...new Set((x.days || []).map(d => (((d + shift) % 7) + 7) % 7))];
-      x.skips = (x.skips || []).filter(s => s >= nd);
+      // Übersprungene und einzeln geänderte Tage wandern mit
+      x.skips = [...new Set((x.skips || []).filter(s => s >= ds).map(s => iso(addDays(parse(s), shift))))];
+      x.skips.forEach(s => { n.skipAt = { ...(n.skipAt || {}), [s]: Date.now() }; });
     }
   };
   const cut = nd < ds ? nd : ds;
+  if (date && shift) {
+    const mv = S.entries.filter(e => e.noteId === noteId && e.occ && e.status === 'planned' && !isRange(e) && e.date >= ds && occursRaw(old, e.date) && !(old.skips || []).includes(e.date));
+    for (const e of mv) { e.date = iso(addDays(parse(e.date), shift)); await DB.put('entries', e); }
+  }
   if (old.start >= cut) apply(old);
   else {
     const until = iso(addDays(parse(cut), -1));
     n.recurPast = [...(n.recurPast || []), { ...old, until: old.until && old.until < until ? old.until : until }];
-    const next = { ...old, anchor: old.anchor || old.start, start: cut, skips: (old.skips || []).filter(s => s >= cut) };
+    const next = { ...old, anchor: old.anchor || old.start, start: cut, skips: (old.skips || []).filter(s => s >= (date ? ds : cut)) };
     apply(next);
     n.recur = next;
   }
@@ -2555,7 +2561,7 @@ function readRecur(fd) {
 // Prüft eine Uhrzeit aus zwei Feldern. Leer ist erlaubt (ohne Uhrzeit).
 function timeError(from, to) {
   if (to && !from) return 'Gib zuerst an, ab wann der Termin ist.';
-  if (from && to && to <= from) return 'Das Ende liegt vor dem Beginn. Termine über Mitternacht gehen nicht.';
+  if (from && to && to <= from) return 'Das Ende liegt vor dem Beginn.';
   return '';
 }
 
@@ -4093,7 +4099,7 @@ async function forgotPin() {
 /* ---------- Export als Kalender-Datei (.ics) ---------- */
 // Termine, Aufgaben und besondere Tage für Google und Apple Kalender. Wiederholungen werden als Serie (RRULE) gespeichert,
 // geänderte oder verschobene Vorkommen als eigene Einträge (an ihrem alten Tag ausgenommen).
-const icsEsc = t => String(t || '').replace(/\\/g, '\\\\').replace(/;/g, '\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+const icsEsc = t => String(t || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
 // Zeilen höchstens 75 Bytes lang (Regel des Formats), Fortsetzung mit Leerzeichen
 function icsFold(line) {
   const enc = new TextEncoder(), out = [];
@@ -4342,17 +4348,19 @@ async function importBackup(file) {
   const when = data.exportedAt ? new Date(data.exportedAt).toLocaleDateString(LOC()) : T('unbekannt');
   // Ein Backup „Nur Text“ enthält keine Fotos und Sprachmemos: Die vorhandenen bleiben dann erhalten
   const keepMedia = data.textOnly === true || !(data.media || []).length;
+  const sharedNow = (typeof acct === 'function' && acct(p.id)) ? new Set([...S.notes, ...S.entries].map(x => x.share?.id || x.shared?.id || (typeof x.shared === 'string' ? x.shared : null)).filter(Boolean)).size : 0;
   const ok = await confirmDialog({
     title: 'Backup wiederherstellen?',
-    text: T(keepMedia ? 'Backup vom {d} mit {c} Notizen. Alle aktuellen Daten von „{n}“ werden dadurch ersetzt, deine Fotos und Sprachmemos bleiben erhalten. Direkt danach kannst du das noch rückgängig machen.' : 'Backup vom {d} mit {c} Notizen. Alle aktuellen Daten von „{n}“ werden dadurch ersetzt. Direkt danach kannst du das noch rückgängig machen.', { d: when, c: data.notes.length, n: p.name }),
+    text: T(keepMedia ? 'Backup vom {d} mit {c} Notizen. Alle aktuellen Daten von „{n}“ werden dadurch ersetzt, deine Fotos und Sprachmemos bleiben erhalten. Direkt danach kannst du das noch rückgängig machen.' : 'Backup vom {d} mit {c} Notizen. Alle aktuellen Daten von „{n}“ werden dadurch ersetzt. Direkt danach kannst du das noch rückgängig machen.', { d: when, c: data.notes.length, n: p.name })
+      + (sharedNow ? ' ' + (sharedNow === 1 ? T('Achtung: Ein geteilter Termin wird dabei für die anderen abgesagt oder verlassen.') : T('Achtung: {n} geteilte Termine werden dabei für die anderen abgesagt oder verlassen.', { n: sharedNow })) : ''),
     ok: 'Daten ersetzen',
   });
   if (!ok) return;
   const noteMap = new Map();
   const notes = data.notes.map(n => { const id = uid(); noteMap.set(n.id, id); return { id, profileId: p.id, title: String(n.title || 'Ohne Namen').slice(0, 60), color: COLORS.some(c => c[0] === n.color) ? n.color : nextColor(), recur: validRecur(n.recur), recurPast: (Array.isArray(n.recurPast) ? n.recurPast.map(validRecur).filter(Boolean) : []), ...(n.pause === true ? { pause: true } : {}), ...(TYPES.includes(n.type) ? { type: n.type } : {}), ...(typeof n.text === 'string' && n.text.trim() ? { text: n.text.slice(0, DETAILS_MAX) } : {}), ...(Number.isInteger(n.born) && n.born >= 1900 && n.born <= new Date().getFullYear() ? { born: n.born } : {}), ...(validLink(n.link) ? { link: validLink(n.link) } : {}), ...(typeof validWho === 'function' && validWho(n.who) ? { who: validWho(n.who) } : {}), createdAt: n.createdAt || Date.now() }; });
   const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
-  const entries = data.entries.filter(e => noteMap.has(e.noteId) && isDate(e.date)).map(e => ({ id: uid(), profileId: p.id, noteId: noteMap.get(e.noteId), date: e.date, ...(isDate(e.end) && e.end > e.date ? { end: e.end } : {}), ...(validLoc(e.loc) ? { loc: validLoc(e.loc) } : {}), ...(!(isDate(e.end) && e.end > e.date) && validTime(e.time) ? { time: validTime(e.time), timeAt: e.timeAt || Date.now() } : {}), status: e.status === 'planned' ? 'planned' : 'done', ...(e.occ === true ? { occ: true } : {}), ...(typeof e.details === 'string' && e.details.trim() ? { details: e.details.slice(0, DETAILS_MAX), detailsAt: e.detailsAt || Date.now() } : {}), createdAt: e.createdAt || Date.now() }));
-  const diary = (data.diary || []).filter(d => isDate(d.date)).map(d => ({ id: `${p.id}|${d.date}`, profileId: p.id, date: d.date, text: String(d.text || ''), ...(validLoc(d.loc) ? { loc: validLoc(d.loc) } : {}), mediaCount: 0, updatedAt: d.updatedAt || Date.now() }));
+  const entries = data.entries.filter(e => noteMap.has(e.noteId) && isDate(e.date)).map(e => ({ id: uid(), profileId: p.id, noteId: noteMap.get(e.noteId), date: e.date, ...(isDate(e.end) && e.end > e.date ? { end: e.end } : {}), ...(validLoc(e.loc) ? { loc: validLoc(e.loc) } : {}), ...(!(isDate(e.end) && e.end > e.date) && validTime(e.time) ? { time: validTime(e.time), timeAt: e.timeAt || Date.now() } : {}), ...(isDate(e.end) && rtimeOf(e) ? { rtime: rtimeOf(e) } : {}), status: e.status === 'planned' ? 'planned' : 'done', ...(e.occ === true ? { occ: true } : {}), ...(typeof e.details === 'string' && e.details.trim() ? { details: e.details.slice(0, DETAILS_MAX), detailsAt: e.detailsAt || Date.now() } : {}), createdAt: e.createdAt || Date.now() }));
+  const diary = (data.diary || []).filter(d => isDate(d.date)).map(d => ({ id: `${p.id}|${d.date}`, profileId: p.id, date: d.date, text: String(d.text || ''), ...(validLoc(d.loc) ? { loc: validLoc(d.loc) } : {}), mediaCount: 0, updatedAt: Date.now(), textAt: Date.now(), locAt: Date.now() }));
   const diaryMap = new Map(diary.map(d => [d.date, d]));
   const media = [];
   let unread = 0;
@@ -4532,16 +4540,28 @@ function icsRule(rrule, start) {
   const r = icsRuleParts(rrule);
   const freq = { DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly' }[r.FREQ];
   const interval = Number(r.INTERVAL || 1);
+  // „Am 31., in kurzen Monaten am letzten Tag“: so schreibt der eigene Export Tage über 28 (BYMONTHDAY=28,…,31;BYSETPOS=-1)
+  const md = String(r.BYMONTHDAY || '').split(',').map(Number);
+  const lastDay = r.BYSETPOS === '-1' && (freq === 'monthly' || freq === 'yearly') && md.length > 1 && md.every((x, i) => x === 28 + i) ? md[md.length - 1] : 0;
   const sameMonth = r.BYMONTH && freq === 'yearly' && Number(r.BYMONTH) === Number(start.slice(5, 7));
-  if (!freq || !(interval >= 1 && interval <= 4) || r.BYSETPOS || (r.BYMONTH && !sameMonth) || r.BYYEARDAY || r.BYWEEKNO) return null;
+  if (!freq || !(interval >= 1 && interval <= 4) || (r.BYSETPOS && !lastDay) || (r.BYMONTH && !sameMonth) || r.BYYEARDAY || r.BYWEEKNO) return null;
   let days = [];
   if (r.BYDAY) {
     const codes = r.BYDAY.split(',');
     if (freq !== 'weekly' || codes.some(c => !(c in ICS_WD))) return null;
     days = codes.map(c => ICS_WD[c]);
   } else if (freq === 'weekly') days = [wdIdx(parse(start))];
-  if (r.BYMONTHDAY && ((freq !== 'monthly' && freq !== 'yearly') || Number(r.BYMONTHDAY) !== Number(start.slice(8)))) return null;
-  const rule = { freq, interval, days, start, anchor: start, until: r.UNTIL ? icsDate(r.UNTIL)?.date || null : null, skips: [] };
+  if (r.BYMONTHDAY && !lastDay && ((freq !== 'monthly' && freq !== 'yearly') || Number(r.BYMONTHDAY) !== Number(start.slice(8)))) return null;
+  // Beginnt die Serie in einem kurzen Monat, zurück zum letzten Monat im selben Takt, der den Tag hat
+  let anchor = start;
+  if (lastDay) {
+    const st = parse(start), step = interval * (freq === 'yearly' ? 12 : 1);
+    for (let i = 0; i < 48; i++) {
+      const y = st.getFullYear(), m = st.getMonth() - i * step, last = new Date(y, m + 1, 0).getDate();
+      if (last >= lastDay) { anchor = iso(new Date(y, m, lastDay)); break; }
+    }
+  }
+  const rule = { freq, interval, days, start, anchor, until: r.UNTIL ? icsDate(r.UNTIL)?.date || null : null, skips: [] };
   if (r.COUNT) icsCountUntil(rule, d => occursRaw(rule, d), Number(r.COUNT));
   return rule;
 }
@@ -4598,7 +4618,13 @@ function icsItems(cal) {
       const dates = icsExpand(ev.rrule, ev.start.date, from, to);
       if (dates) { dates.filter(d => !skips.has(d)).forEach(date => items.push({ ...base, date })); continue; }
     }
-    items.push({ ...base, date: ev.start.date, end });
+    // Mit Uhrzeit über Mitternacht oder mehrere Tage
+    let rtime = null;
+    if (ev.start.time && ev.end?.time && ev.end.date > ev.start.date) {
+      if (ev.end.time === '00:00' && ev.end.date === iso(addDays(parse(ev.start.date), 1))) base.time = validTime({ from: ev.start.time, to: '23:59' });
+      else { end = ev.end.date; rtime = { from: ev.start.time, to: ev.end.time }; }
+    }
+    items.push({ ...base, date: ev.start.date, end, ...(rtime ? { rtime, time: null } : {}) });
   }
   return items;
 }
@@ -4657,10 +4683,10 @@ async function applyIcs(items) {
     if (!n) { n = await createNote(title, nextColor()); byTitle.set(title.toLowerCase(), n); made.notes.push(n); }
     return n;
   };
-  const addOne = async (n, date, end, time, details) => {
+  const addOne = async (n, date, end, time, details, rtime = null) => {
     if (clashOf(n.id, date, end, time) || (!end && virtualFor(n, date))) { made.dup++; return; }
     const e = { id: uid(), profileId: S.profile.id, noteId: n.id, date, status: !end && date < today ? 'done' : 'planned', createdAt: Date.now() };
-    if (end) e.end = end;
+    if (end) { e.end = end; if (rtime) e.rtime = rtime; }
     else if (time) { e.time = time; e.timeAt = Date.now(); }
     if (details) { e.details = details; e.detailsAt = Date.now(); }
     await DB.put('entries', e);
@@ -4669,7 +4695,7 @@ async function applyIcs(items) {
   };
   for (const it of items) {
     const n = await noteFor(it.title);
-    if (!it.rule) { await addOne(n, it.date, it.end, it.time, it.details); continue; }
+    if (!it.rule) { await addOne(n, it.date, it.end, it.time, it.details, it.rtime); continue; }
     const r = it.rule;
     // Jährlich (z. B. Geburtstag) in einer neuen Notiz: ein besonderer Tag mit „Jedes Jahr“, ohne vergangene Einträge
     if (r.freq === 'yearly' && made.notes.includes(n) && !n.recur && !(r.until && r.until < today)) {

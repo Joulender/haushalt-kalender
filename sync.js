@@ -154,7 +154,7 @@ function cloudDoc(profile, snap) {
     profile: { id: profile.id, name: profile.name, color: profile.color, ...(profile.lang ? { lang: profile.lang } : {}), ...todayOf(profile), metaAt: profile.metaAt || 0, pin: profile.pin || null, createdAt: profile.createdAt, ...(profile.travel ? { travel: profile.travel } : {}), ...(profile.tpls?.length ? { tpls: profile.tpls } : {}), ...(profile.friends?.length ? { friends: profile.friends } : {}), ...(profile.fcats?.length ? { fcats: profile.fcats } : {}) },
     notes: snap.notes, entries: snap.entries,
     diary: snap.diary.map(d => ({ ...d })),
-    media: snap.media.map(m => ({ id: m.id, date: m.date, type: m.type, mime: m.mime, duration: m.duration || 0, createdAt: m.createdAt })),
+    media: snap.media.map(m => ({ id: m.id, date: m.date, type: m.type, mime: m.mime, duration: m.duration || 0, createdAt: m.createdAt, ...(m.updatedAt ? { updatedAt: m.updatedAt } : {}) })),
     deleted: tombs(profile.id),
   };
 }
@@ -170,10 +170,11 @@ function tombs(pid) {
   for (const k of Object.keys(t)) if (t[k] < min) delete t[k];
   return t;
 }
-function addTombs(pid, ids) {
+function addTombs(pid, ids, stamps = {}) {
   if (!pid || !ids.length || !(pCloud(pid)?.enabled || (typeof acct === 'function' && acct(pid)))) return;
   const t = tombs(pid);
-  ids.forEach(id => { t[id] = Date.now(); });
+  // Nie älter als die gelöschte Fassung, auch wenn die Uhr eines anderen Geräts vorgeht
+  ids.forEach(id => { t[id] = Math.max(Date.now(), stamps[id] || 0); });
   store.set(tombKey(pid), t);
 }
 
@@ -275,7 +276,9 @@ const sameObj = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stri
 // Führt die Online-Fassung eines anderen Geräts in die lokalen Daten ein. Neueres gewinnt, Gelöschtes bleibt gelöscht.
 // getMedia(m) liefert die Bytes einer fehlenden Datei, markDone(ids) merkt sie als vorhanden
 async function mergeRemote(pid, remote, pc, getMedia, markDone) {
-  const deleted = { ...(remote.deleted || {}), ...tombs(pid) };
+  // Pro Eintrag zählt die spätere Löschung
+  const deleted = { ...(remote.deleted || {}) };
+  for (const [id, at] of Object.entries(tombs(pid))) deleted[id] = Math.max(at, Number(deleted[id]) || 0);
   store.set(tombKey(pid), deleted);
   let travelChanged = false, profChanged = false, tplChanged = false;
   // Name und Farbe: die neuere Änderung gewinnt. Die PIN bleibt je Gerät.
@@ -332,6 +335,8 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
   }
   // Medien: fehlende vom anderen Gerät herunterladen. Das kann dauern, deshalb vor der Momentaufnahme:
   // Was währenddessen geändert oder gelöscht wird, darf der alte Stand nicht überschreiben
+  const revive = list => { for (const o of list || []) if (deleted[o.id] && stamp(o) > deleted[o.id]) delete deleted[o.id]; };
+  revive(remote.media);
   const haveMedia = new Set(await DB.keysByProfile('media', pid));
   let mput = [];
   const lost = [];
@@ -355,6 +360,9 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
   }
   const snap = await DB.snapshotProfile(pid);
   const changes = {};
+  // Nach dem Löschen geändert oder zurückgeholt (Rückgängig, neu geschrieben, wieder angenommen): dann gilt das Neuere
+  for (const st of ['notes', 'entries', 'diary', 'media']) { revive(remote[st]); revive(snap[st]); }
+  store.set(tombKey(pid), deleted);
   for (const st of ['notes', 'entries', 'diary']) {
     const local = new Map(snap[st].map(o => [o.id, o]));
     const put = [], del = [];
@@ -587,15 +595,26 @@ const STAMPED = ['notes', 'entries'];
     const t = S.profile && tombs(S.profile.id);
     if (t && ids.some(id => t[id])) { ids.forEach(id => delete t[id]); store.set(tombKey(S.profile.id), t); }
   };
+  // Zurückgeholtes bekommt einen neuen Zeitstempel, damit es auch auf Geräten gewinnt, die das Löschen schon kennen
+  const fresh = (st, list, pid = S.profile?.id) => {
+    if (st === 'profiles' || !pid) return;
+    const t = tombs(pid);
+    for (const o of list) if (STAMPED.includes(st) || t[o.id]) o.updatedAt = Math.max(Date.now(), (t[o.id] || 0) + 1);
+  };
+  const stampsOf = async (st, ids) => {
+    const out = {};
+    if (ids.length <= 200) for (const o of await Promise.all(ids.map(id => DB.get(st, id).catch(() => null)))) if (o) out[o.id] = stamp(o);
+    return out;
+  };
   DB.put = async (st, o) => {
-    if (STAMPED.includes(st)) o.updatedAt = Date.now();
+    fresh(st, [o]);
     if (st !== 'profiles') untomb([o.id]);
     const r = await put(st, o); cloudSoon(); return r;
   };
-  DB.del = async (st, id) => { if (st !== 'profiles') addTombs(S.profile?.id, [id]); const r = await del(st, id); cloudSoon(); return r; };
+  DB.del = async (st, id) => { if (st !== 'profiles') addTombs(S.profile?.id, [id], await stampsOf(st, [id])); const r = await del(st, id); cloudSoon(); return r; };
   DB.bulk = async (st, ops) => {
-    if (STAMPED.includes(st)) (ops.put || []).forEach(o => { o.updatedAt = Date.now(); });
-    if (st !== 'profiles') addTombs(S.profile?.id, ops.del || []);
+    fresh(st, ops.put || []);
+    if (st !== 'profiles') addTombs(S.profile?.id, ops.del || [], await stampsOf(st, ops.del || []));
     // Wiederhergestelltes (Rückgängig) ist nicht mehr gelöscht
     if (st !== 'profiles') untomb((ops.put || []).map(o => o.id));
     const r = await bulk(st, ops); cloudSoon(); return r;
@@ -605,6 +624,7 @@ const STAMPED = ['notes', 'entries'];
     const track = pCloud(pid)?.enabled || acct(pid);
     const oldIds = [];
     if (track) for (const st of ['notes', 'entries', 'diary', 'media']) oldIds.push(...await DB.keysByProfile(st, pid));
+    if (track) { const t = tombs(pid); for (const list of Object.values(data)) for (const o of list) if (t[o.id]) o.updatedAt = Math.max(Date.now(), t[o.id] + 1); }
     const r = await replaceProfileData(pid, data);
     // Erst wenn das Ersetzen geklappt hat: Sonst würde ein abgebrochener Import beim nächsten Abgleich überall alles löschen
     if (track) {
@@ -897,6 +917,7 @@ async function cloudRestore() {
   // Die PIN gehört zum Gerät: ein vorhandenes Profil behält seine, ein neu angelegtes übernimmt die gesicherte
   const profile = { ...(exists || {}), id: pid, name: prof.name, color: prof.color, lang: exists?.lang || (prof.lang === 'en' ? 'en' : 'de'), metaAt: prof.metaAt || 0, pin: exists ? exists.pin || null : prof.pin || null, createdAt: prof.createdAt || Date.now(), lastBackupAt: Date.now() };
   if (prof.travel) profile.travel = mergeTravel(exists?.travel, prof.travel);
+  for (const [key, m] of [['tpls', mergeTpls], ['friends', mergeFriends], ['fcats', mergeFcats]]) if (Array.isArray(prof[key])) profile[key] = m(exists?.[key], prof[key]);
   if ((prof.todayAt || 0) > (exists?.todayAt || 0)) Object.assign(profile, todayOf(prof));
   try {
     await rawPut('profiles', profile);
