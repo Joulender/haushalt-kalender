@@ -106,7 +106,17 @@ function searchRun(raw) {
     const next = [...es.filter(e => e.date > today).map(e => e.date), n.recur ? nextOccNote(n, today) : null].filter(Boolean).sort()[0];
     const when = [past ? T('Zuletzt {d}', { d: fmtShort(past) }) : '', next ? T('Nächstes Mal {d}', { d: fmtShort(next) }) : ''].filter(Boolean).join(' · ');
     const textHit = n.text && hit(n.text) && !hit(n.title);
-    out.push({ g: 'own', rank: hit(n.title) ? 0 : 1, at: next || past || '', html: `<b>${esc(n.title)}</b><small>${T(TYPE_NAME[typeOf(n)] || 'Notiz')}${when ? ` · ${esc(when)}` : ''}${textHit ? `<br>${esc(snippet(n.text, words[0]))}` : ''}</small>`, color: n.color, go: { a: 'note', id: n.id } });
+    out.push({ g: 'own', rank: hit(n.title) ? 0 : 1, at: next || past || '', html: `<b>${esc(n.title)}</b><small>${T(TYPE_NAME[typeOf(n)] || 'Notiz')}${when ? ` · ${esc(when)}` : ''}${textHit ? `<br>${esc(snippet(n.text, words[0]))}` : ''}</small>`, color: n.color, go: (past || next) && typeOf(n) !== 'note' ? { a: 'day', date: past === today ? past : next || past, id: n.id } : { a: 'note', id: n.id } });
+  }
+  // Feiertage und Anlässe der eingestellten Region: das nächste Mal, höchstens gut ein Jahr voraus
+  const hol = new Set();
+  for (let i = 0, d = new Date(); i < 400; i++, d = addDays(d, 1)) {
+    const ds = iso(d);
+    for (const h of holsOf(ds)) {
+      if (hol.has(h.name) || !hit(h.name, T(h.name))) continue;
+      hol.add(h.name);
+      out.push({ g: 'hol', rank: 1, at: ds, html: `<b>${esc(T(h.name))}</b><small>${T(h.legal ? 'Feiertag' : 'Anlass')} · ${esc(fmtLong(ds))}${holNote(h) ? ` · ${esc(holNote(h))}` : ''}</small>`, go: { a: 'day', date: ds } });
+    }
   }
   if (!diaryHidden()) {
     for (const d of S.diary.values()) {
@@ -126,7 +136,7 @@ function searchRun(raw) {
       out.push({ g: 'group', rank: 3, at: '', html: `<b>${esc(pg.title || T('Ohne Titel'))}</b><small>${T('Seite in {g}', { g: esc(g.name) })}</small>`, go: { a: 'page', id: pg.id, gid: pg.group } });
     }
   }
-  return out.sort((a, b) => a.rank - b.rank || String(b.at).localeCompare(String(a.at))).slice(0, 60);
+  return out.sort((a, b) => a.rank - b.rank || (a.g === 'hol' && b.g === 'hol' ? String(a.at).localeCompare(String(b.at)) : 0) || String(b.at).localeCompare(String(a.at))).slice(0, 60);
 }
 let searchHits = [];
 function searchRender(box, q) {
@@ -159,6 +169,12 @@ async function searchGo(go) {
   if (!go) return;
   closeModal();
   if (go.a === 'note') { if (S.view !== 'notes') actions.tab({ dataset: { tab: 'notes' } }); openNotePage({ noteId: go.id }); return; }
+  if (go.a === 'day') {
+    await calJump(go.date, true);
+    const n = go.id && noteById(go.id);
+    if (n) hiddenToast(n, go.date, T('Gefunden: „{n}“', { n: n.title }));
+    return;
+  }
   if (go.a === 'diary') { if (S.view !== 'calendar') actions.tab({ dataset: { tab: 'calendar' } }); await openDay(go.date, false, 'diary'); return; }
   if (go.a === 'group' || go.a === 'page') {
     actions.tab({ dataset: { tab: 'shared' } });
