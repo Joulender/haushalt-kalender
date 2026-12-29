@@ -97,7 +97,7 @@ const GK = { pid: null, me: null, keys: {}, ok: null, okAt: 0 }; // keys[gid][ve
 async function gkLoad(pid) {
   if (GK.pid === pid) return GK;
   const r = await gmGet('state', `gk:${pid}`);
-  Object.assign(GK, { pid, me: r?.me || null, keys: r?.keys || {}, ok: r?.ok ?? null, okAt: r?.okAt || 0 });
+  Object.assign(GK, { pid, me: r?.me || null, keys: r?.keys || {}, ok: r?.ok ?? null, okAt: r?.okAt || 0, told: null });
   return GK;
 }
 const gkSave = () => (GK.pid ? gmPut('state', `gk:${GK.pid}`, { me: GK.me, keys: GK.keys, ok: GK.ok, okAt: GK.okAt }).catch(e => console.warn(e)) : Promise.resolve());
@@ -115,11 +115,13 @@ async function gkDevice(pid) {
       GK.me = { dev: uid(), priv: kp.privateKey, pub: { kty: 'EC', crv: 'P-256', x: j.x, y: j.y }, reg: false };
       await gkSave();
     }
-    if (GK.me.reg) return GK.me;
+    // Einmal je App-Start melden: Wurde das Gerät zwischendurch abgemeldet, kennt der Server es sonst nicht mehr
+    if (GK.me.reg && GK.told === GK.me.dev) return GK.me;
     const r = await sbRpc(pid, 'dk_put', { p_device: GK.me.dev, p_pub: GK.me.pub });
     if (r?.error === 'taken') { GK.me = null; continue; }
     if (r?.error) throw new CloudError(T('Die Verschlüsselung ließ sich auf diesem Gerät nicht einrichten.'), 400);
     GK.me.reg = true;
+    GK.told = GK.me.dev;
     await gkSave();
     return GK.me;
   }
@@ -136,6 +138,10 @@ const gkInfo = (gid, ver, dev) => `hk-gruppe|${gid}|${ver}|${dev}`;
 const gkJoin = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
 
 async function gkWrap(gid, ver, key, user, dev, pub) {
+  // Ein kaputter Geräteschlüssel darf die Verteilung an alle anderen nicht aufhalten: dieses Gerät geht leer aus
+  try { return await gkWrap1(gid, ver, key, user, dev, pub); } catch (e) { if (dev === GK.me?.dev) throw e; console.warn(e); return { user, device: dev, wrapped: '' }; }
+}
+async function gkWrap1(gid, ver, key, user, dev, pub) {
   const raw = new Uint8Array(await crypto.subtle.exportKey('raw', key));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await gkKek(pub, gkInfo(gid, ver, dev)), raw));
@@ -201,9 +207,9 @@ function gkWait(gid, serverSaysOn = false) {
 async function gkSync(pid) {
   await gkLoad(pid);
   if (GK.ok === false && Date.now() - GK.okAt < 6 * 3600e3) return;
-  let r;
+  let r, me0;
   try {
-    const me = await gkDevice(pid);
+    const me = me0 = await gkDevice(pid);
     r = await sbRpc(pid, 'g_keys', { p_device: me.dev });
   } catch (e) {
     // Server ohne Verschlüsselung (Migration noch nicht eingespielt): später noch einmal nachsehen
@@ -213,7 +219,11 @@ async function gkSync(pid) {
   GK.ok = true; GK.okAt = Date.now();
   for (const k of r?.mine || []) {
     if (GK.keys[k.group]?.[k.ver]) continue;
-    try { (GK.keys[k.group] ||= {})[k.ver] = await gkUnwrap(k.group, k.ver, k.wrapped, k.by_pub); } catch (e) { console.warn('Gruppenschlüssel passt nicht', e); }
+    try { (GK.keys[k.group] ||= {})[k.ver] = await gkUnwrap(k.group, k.ver, k.wrapped, k.by_pub); } catch (e) {
+      // Unbrauchbar: wegwerfen, damit ein anderes Mitglied ihn neu verpacken kann
+      console.warn('Gruppenschlüssel passt nicht', e);
+      await sbRpc(pid, 'g_key_drop', { p_group: k.group, p_ver: k.ver, p_device: me0.dev }).catch(() => {});
+    }
   }
   for (const g of r?.groups || []) {
     if (!g.ver) continue;
@@ -354,9 +364,11 @@ async function gmFilesGone(pid, gid, paths) {
   if (done.length) await sbRpc(pid, 'g_files_gone', { p_group: gid, p_paths: done }).catch(e => console.warn(e));
 }
 
-let gmSyncing = null;
+let gmSyncing = null, gmSyncPid = null;
 async function gmSync(pid = S.profile?.id, { loud = false } = {}) {
   if (!pid || !acct(pid) || acct(pid).needLogin) return false;
+  // Läuft noch der Abgleich eines anderen Profils: abwarten, dann selbst abgleichen
+  while (gmSyncing && gmSyncPid !== pid) await gmSyncing.catch(() => {});
   if (gmSyncing) return gmSyncing;
   const run = (async () => {
     const st = await gmLoad(pid);
@@ -371,8 +383,16 @@ async function gmSync(pid = S.profile?.id, { loud = false } = {}) {
       const known = Object.keys(st.init).filter(id => st.groups[id]?.status === 'accepted');
       const r = await sbRpc(pid, 'g_sync', { p_since: st.since, p_known: known });
       if (GM.pid !== pid || GM.st !== st) return false;
-      gmApply(pid, r, new Set(known));
+      const open = gmApply(pid, r, new Set(known));
       st.since = r.now;
+      // Darf ich jetzt auch ältere Beiträge sehen, einmal alles aus dieser Gruppe holen
+      if (open.length) {
+        const k2 = Object.keys(st.init).filter(id => st.groups[id]?.status === 'accepted' && !open.includes(id));
+        const r2 = await sbRpc(pid, 'g_sync', { p_since: st.since, p_known: k2 });
+        if (GM.pid !== pid || GM.st !== st) return false;
+        gmApply(pid, r2, new Set([...k2, ...open]), new Set(open));
+        st.since = r2.now;
+      }
       // Schlüssel abgleichen, verschlüsselte Texte öffnen, und was auf einen Schlüssel gewartet hat, jetzt senden
       await gkSync(pid).catch(e => console.warn(e));
       await gkOpenAll();
@@ -388,12 +408,13 @@ async function gmSync(pid = S.profile?.id, { loud = false } = {}) {
     }
   })();
   gmSyncing = run;
+  gmSyncPid = pid;
   try { return await run; } finally { gmSyncing = null; if (GM.pid === pid) { gmBadgeSave(); gmRefresh(); } }
 }
 
 // Ergebnis des Abgleichs einarbeiten und Neues für die Glocke sammeln
-function gmApply(pid, r, known) {
-  const st = GM.st, me = acct(pid).uid, notes = [];
+function gmApply(pid, r, known, silent = null) {
+  const st = GM.st, me = acct(pid).uid, notes = [], open = [];
   const present = new Set();
   for (const g of r.groups || []) {
     present.add(g.id);
@@ -411,6 +432,7 @@ function gmApply(pid, r, known) {
       const was = gmMember(old, m.uid);
       if (was?.status === 'pending' && m.status === 'accepted' && !gmMuted(g.id, pid)) notes.push({ kind: 'gjoined', key: `gj:${g.id}:${m.uid}:${m.joined_at}`, who: m.name, title: g.name, gid: g.id, at: Date.now() });
     }
+    if (known.has(g.id) && gmMember(old, me)?.history === false && gmMember(g, me)?.history === true) open.push(g.id);
     st.groups[g.id] = { ...g, hidden: !!st.dels[`g:${g.id}`] || (old?.hidden && old.status === g.status ? old.hidden : false) };
     if (g.status === 'accepted' && !known.has(g.id)) {
       st.init[g.id] = true;
@@ -427,7 +449,7 @@ function gmApply(pid, r, known) {
     // Ein anderes Gerät hat Fotos aus dem Beitrag entfernt: Zwischenspeicher aufräumen
     if (loc) for (const m of loc.media || []) if (!(p.media || []).some(x => x.id === m.id)) gmDel('blobs', gmPath(p.group, m.id)).catch(() => {});
     st.posts[p.id] = { ...p, hidden: !!st.dels[`p:${p.id}`] || loc?.hidden || false };
-    if (!loc && known.has(p.group) && p.author !== me && st.groups[p.group]) {
+    if (!loc && known.has(p.group) && p.author !== me && st.groups[p.group] && !silent?.has(p.group)) {
       const k = `${p.group}|${p.author}|${p.day}`;
       added.set(k, (added.get(k) || 0) + 1);
     }
@@ -445,6 +467,7 @@ function gmApply(pid, r, known) {
     st.pages[p.id] = { ...p, hidden: loc?.hidden || false };
   }
   gmNotify(pid, notes);
+  return open;
 }
 
 function gmDrop(gid) {
@@ -548,6 +571,9 @@ async function gmRun(pid, op) {
       m.up = true;
       await gmSave();
     }
+    // Inzwischen gelöscht (und die Rückgängig-Zeit ist vorbei): nicht mehr senden
+    const gone = () => !st.queue.includes(op) && !gmNewer(st, op);
+    if (gone()) return;
     const media = op.media.filter(m => !m.drop).map(({ id, type, mime, duration, bytes }) => ({ id, type, mime, duration, bytes }));
     if (full) toast(T('Die Gruppe „{g}“ hat keinen Platz mehr. Der Beitrag wurde ohne einige Fotos oder Sprachmemos gesendet.', { g: gmGroup(op.gid)?.name || '' }));
     const r = await sbRpc(pid, 'g_post_put', { p_id: op.id, p_group: op.gid, p_day: op.day, p_text: enc ? await gkSeal(op.gid, op.text) : op.text, p_media: media });
@@ -562,6 +588,9 @@ async function gmRun(pid, op) {
       toast(T('Ein Beitrag in „{g}“ ließ sich nicht senden.', { g: gmGroup(op.gid)?.name || '' }));
       throw new Error(`g_post_put: ${r.error}`);
     }
+    // Während des Sendens gelöscht: auf dem Server auch wieder entfernen
+    if (gone()) { const d = await sbRpc(pid, 'g_post_delete', { p_id: op.id }); await gmFilesGone(pid, op.gid, d?.paths || []); return; }
+    if (post) post.local = false;
     const newer = gmNewer(st, op);
     if (newer) for (const m of newer.media) { if (op.media.some(x => x.id === m.id && x.up)) m.up = true; }
     else if (post) { post.pending = false; post.media = media; }
@@ -1000,8 +1029,8 @@ async function gmInviteAll(pid, gid, ids, noHistory = false) {
   for (const u of ids) {
     const r = await sbRpc(pid, 'g_invite', { p_group: gid, p_user: u }).catch(() => ({ error: 'net' }));
     if (r?.error) { fails++; continue; }
-    // Ohne ältere Beiträge: gleich festlegen, bevor die Person annimmt
-    if (noHistory) await sbRpc(pid, 'g_member_history', { p_group: gid, p_user: u, p_on: false }).catch(e => console.warn(e));
+    // Ältere Beiträge ja oder nein: gleich festlegen, bevor die Person annimmt (sonst gälte bei Wiedereingeladenen die alte Wahl)
+    await sbRpc(pid, 'g_member_history', { p_group: gid, p_user: u, p_on: !noHistory }).catch(e => console.warn(e));
   }
   return fails;
 }
@@ -1235,9 +1264,12 @@ async function gmLeave(gid) {
   GM.gid = null;
   await gmSync(pid);
   toast(T('Du hast „{g}“ verlassen', { g: g.name }), async () => {
+    const was = gmOwner(g);
     await sbRpc(pid, 'g_rejoin', { p_group: gid }).catch(() => {});
     GM.gid = gid;
     await gmSync(pid);
+    const g3 = gmGroup(gid);
+    if (was && g3 && !gmOwner(g3)) toast(T('Du bist wieder in „{g}“. Verwaltet wird die Gruppe jetzt von {n}.', { g: g3.name, n: gmMember(g3, g3.owner)?.name || '?' }));
   });
 }
 

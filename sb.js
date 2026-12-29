@@ -77,6 +77,8 @@ async function sbToken(pid) {
   if (!refreshing.has(pid)) {
     refreshing.set(pid, (async () => {
       const res = await sbFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: a.rt }) });
+      // Ein anderer Tab war schneller und hat schon eine neue Sitzung gespeichert
+      if (res.status === 400 && acct(pid)?.rt && acct(pid).rt !== a.rt) return;
       if (res.status === 400 || res.status === 401 || res.status === 403) { patchAcct(pid, { needLogin: true }); throw new CloudError(sbErrText(401), 401); }
       if (!res.ok) throw new CloudError(sbErrText(res.status), res.status);
       patchAcct(pid, sessionOf(await res.json()));
@@ -86,10 +88,16 @@ async function sbToken(pid) {
   return acct(pid).at;
 }
 
+// Ein halbes Emoji (beim Kürzen zerschnitten) lehnt die Datenbank ab, dann käme gar nichts mehr hoch: vorher ersetzen
+const HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const sbJson = args => {
+  const s = JSON.stringify(args);
+  return /\\ud[89a-f][0-9a-f]{2}/i.test(s) ? JSON.stringify(args, (k, v) => (typeof v === 'string' ? v.replace(HALF, '\uFFFD') : v)) : s;
+};
 async function sbRpc(pid, fn, args = {}) {
   for (let i = 0; i < 2; i++) {
     const tok = await sbToken(pid);
-    const res = await sbFetch(`/rest/v1/rpc/${fn}`, { method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
+    const res = await sbFetch(`/rest/v1/rpc/${fn}`, { method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: sbJson(args) });
     // 403 mit Code 28000: Die Sitzung wurde auf dem Server beendet (Gerät abgemeldet, PIN geändert). Der Tokenwechsel entscheidet, ob neu angemeldet werden muss.
     const ended = res.status === 403 && /"28000"/.test(await res.clone().text().catch(() => ''));
     if ((res.status === 401 || ended) && i === 0) { patchAcct(pid, { exp: 0 }); continue; }
@@ -167,7 +175,9 @@ async function e2eOpen(pid, sealed) {
   if (dk) {
     try {
       const doc = await e2eOpenWith(dk, sealed);
-      if (acct(pid).e2e.wk !== sealed.wk || acct(pid).e2e.rk?.wk !== sealed.rk?.wk) patchAcct(pid, { e2e: { ...acct(pid).e2e, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since, rk: sealed.rk || null } });
+      // Hier gerade geändertes Passwort oder neuer Wiederherstellungsschlüssel ist noch nicht hochgeladen: behalten und gleich senden
+      if (acct(pid).e2eNew) patchAcct(pid, { lastHash: null });
+      else if (acct(pid).e2e.wk !== sealed.wk || acct(pid).e2e.rk?.wk !== sealed.rk?.wk) patchAcct(pid, { e2e: { ...acct(pid).e2e, wk: sealed.wk, kdf: sealed.kdf, since: sealed.since, rk: sealed.rk || null } });
       return doc;
     } catch { /* anderer Schlüssel: Passwort nötig */ }
   }
@@ -285,7 +295,7 @@ async function rkCreate(pid) {
   if (!k) return;
   const key = rkMake();
   const rk = await rkWrap(k.dk, key);
-  patchAcct(pid, { e2e: { ...acct(pid).e2e, rk }, lastHash: null });
+  patchAcct(pid, { e2e: { ...acct(pid).e2e, rk }, e2eNew: true, lastHash: null });
   if (typeof cloudSoon === 'function') cloudSoon(300);
   await rkShow(pid, key);
 }
@@ -344,7 +354,7 @@ async function e2eUnlock(pid = S.profile?.id) {
   const got = await e2eAskPass(need);
   if (!got) return;
   // Dateien neu hochladen: Was dieses Gerät vorher unverschlüsselt geschickt hat, wird so überschrieben
-  patchAcct(pid, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: need.since, rk: need.rk || null }, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [], lastError: null });
+  patchAcct(pid, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: need.since, rk: need.rk || null }, e2eNew: got.wk !== need.wk, e2eNeed: null, e2eOld: null, e2eOffProof: null, lastHash: null, mediaDone: [], lastError: null });
   toast('Wird abgeglichen …');
   try { await cloudSync(pid, { force: true }); toast(acct(pid)?.lastError ? T(acct(pid).lastError) : 'Alles abgeglichen'); }
   catch (e) { toast(e instanceof CloudError ? e.message : 'Der Abgleich ist fehlgeschlagen.'); }
@@ -416,7 +426,7 @@ async function e2eDialog() {
     if (!fd) return;
     const k = acct(pid).e2e, salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
     const wk = bytesToB64(await encryptBytes(await deriveKey(String(fd.get('p1')), salt, KDF_ITER), b64ToBytes(k.dk)));
-    patchAcct(pid, { e2e: { ...k, wk, kdf: { salt, iter: KDF_ITER } }, lastHash: null });
+    patchAcct(pid, { e2e: { ...k, wk, kdf: { salt, iter: KDF_ITER } }, e2eNew: true, lastHash: null });
     cloudSoon(300);
     toast('Passwort geändert');
     return;
@@ -538,10 +548,13 @@ async function acctSync(pid, depth = 0) {
     if (hash !== acct(pid).lastHash) {
       if (leaving.has(pid) || !(await DB.get('profiles', pid))) return false;
       const plain = { ...doc, savedAt: new Date().toISOString(), ...(acct(pid).e2eOffProof ? { e2eOff: acct(pid).e2eOffProof } : {}) };
+      const k0 = acct(pid).e2e;
       const res = await sbRpc(pid, 'put_doc', { p_data: acct(pid).e2e ? await e2eSeal(pid, plain) : plain, p_rev: acct(pid).rev || 0 });
       if (res?.error) throw new CloudError(T('Deine Daten sind zu groß für den Abgleich (über 10 MB). Sie bleiben auf diesem Gerät.'), 413);
       if (res?.conflict) { patchAcct(pid, { rev: -1 }); return acctSync(pid, depth + 1); }
-      patchAcct(pid, { rev: res.rev, lastHash: hash });
+      // Während des Sendens noch einmal geändert: dann gleich noch einmal senden
+      const same = acct(pid).e2e?.wk === k0?.wk && acct(pid).e2e?.rk?.wk === k0?.rk?.wk;
+      patchAcct(pid, { rev: res.rev, lastHash: same ? hash : null, e2eNew: !same });
     }
     // Name und Farbe für Einladungen aktuell halten
     if (acct(pid).name !== profile.name || acct(pid).color !== profile.color) {
@@ -821,7 +834,7 @@ async function acctBringHome(res, pin) {
       const got = await e2eAskPass(doc, { text: 'Dein Konto ist Ende-zu-Ende-verschlüsselt. Gib dein Verschlüsselungs-Passwort ein, damit deine Daten auf dieses Gerät kommen.' });
       if (!got) throw new CloudError(T('Ohne Verschlüsselungs-Passwort lassen sich deine Daten nicht laden. Melde dich noch einmal an, wenn du es zur Hand hast.'), 423);
       // Neues Passwort über den Wiederherstellungsschlüssel: beim nächsten Abgleich hochladen
-      patchAcct(tmp, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: doc.since, rk: doc.rk || null }, ...(got.wk !== doc.wk ? { lastHash: null } : {}) });
+      patchAcct(tmp, { e2e: { dk: got.dk, wk: got.wk, kdf: got.kdf, since: doc.since, rk: doc.rk || null }, e2eNew: got.wk !== doc.wk });
       doc = await e2eOpenWith(got.dk, doc);
       toast('Daten werden geladen …');
     }
@@ -867,7 +880,7 @@ async function acctBringHome(res, pin) {
       store.set(tombKey(pid), doc?.deleted || {});
       setAcct(pid, { ...base, mediaLost: lost });
       const plain = doc ? await sha256Hex(textBytes(JSON.stringify(serverDoc(profile, await DB.snapshotProfile(pid))))) : null;
-      setAcct(pid, { ...base, rev: r?.rev || 0, lastHash: plain, mediaDone: media.map(m => m.id), mediaLost: lost, lastSyncAt: Date.now() });
+      setAcct(pid, { ...base, rev: r?.rev || 0, lastHash: base.e2eNew ? null : plain, mediaDone: media.map(m => m.id), mediaLost: lost, lastSyncAt: Date.now() });
     }
     store.del(acctKey(tmp));
     hideToast();
@@ -902,6 +915,7 @@ async function acctRelogin() {
     },
   });
   if (!fd || !res?.session) return;
+  if (typeof GK !== 'undefined') GK.told = null;
   patchAcct(p.id, { ...sessionOf(res.session), handle: res.handle, login: res.login || null, pinAt: res.pin_at || null, needLogin: false, pinStale: false, lastError: null });
   // Neue PIN von einem anderen Gerät: ab jetzt entsperrt sie auch dieses Gerät
   if (!(await checkPin(p, fd.get('pin')))) {
@@ -1045,6 +1059,8 @@ async function acctPinDialog() {
 }
 
 // Von diesem Gerät abmelden: Daten bleiben im Konto, auf dem Gerät verschwinden sie (mit Rückgängig)
+// Sitzung auch auf dem Server beenden, damit ein kopierter Schlüssel nichts mehr taugt
+const acctEnd = a => { if (a?.at) sbFetch('/auth/v1/logout?scope=local', { method: 'POST', headers: { Authorization: `Bearer ${a.at}` } }).catch(() => {}); };
 async function acctSignOut() {
   const p = S.profile, pid = p.id, a = acct(pid);
   if (!a) return;
@@ -1091,9 +1107,7 @@ async function acctSignOut() {
     await loadProfiles();
     if (S.screen === 'profiles') render();
   }, () => {
-    // Erst wenn „Rückgängig“ vorbei ist: Sitzung auch auf dem Server beenden, damit ein kopierter Schlüssel nichts mehr taugt
-    const at = saved[acctKey(pid)]?.at;
-    if (at) sbFetch('/auth/v1/logout?scope=local', { method: 'POST', headers: { Authorization: `Bearer ${at}` } }).catch(() => {});
+    acctEnd(saved[acctKey(pid)]); // erst, wenn „Rückgängig“ vorbei ist
     return typeof gmWipe === 'function' ? gmWipe(pid) : null;
   });
 }
@@ -1172,7 +1186,9 @@ const SHARED_FIELDS = { entry: ['title', 'date', 'end', 'time', 'rtime', 'loc', 
 const EDIT_FIELDS = { entry: ['date', 'end', 'time', 'rtime', 'loc', 'details', 'who'], series: ['title', 'recur', 'recurPast', 'pause', 'text', 'who'] };
 // Übersprungene Tage einer Serie bleiben persönlich
 const noSkips = r => (r ? (({ skips, ...rest }) => rest)(r) : null);
-const eq = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// Unabhängig von der Reihenfolge der Felder: Die Datenbank liefert { to, from } statt { from, to }
+const canon = x => (Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).filter(k => x[k] !== undefined).sort().map(k => [k, canon(x[k])])) : x ?? null);
+const eq = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 // Zuständige Person beim Teilen: „ich“ ohne Konto lässt sich nicht teilen (wäre bei den anderen jemand anderes)
 const shareWho = w => { const v = typeof validWho === 'function' ? validWho(w) : null; return v && !v.me ? v : null; };
 
@@ -1257,10 +1273,11 @@ function mergeLines(base, local, server) {
 
 // Was von anderen kommt, wird vor dem Speichern geprüft: nur gültige Werte, so wie die App sie selbst anlegt
 const isDay = x => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && !isNaN(Date.parse(x));
+const yearOdd = d => (d && (d < '1900' || d > '2101') ? T('Prüf das Jahr: {y} liegt zu weit weg.', { y: d.slice(0, 4) }) : '');
 const cleanRecur = r => noSkips(validRecur(r));
 function cleanShare(kind, d) {
   d = d && typeof d === 'object' ? d : {};
-  const out = { title: String(d.title || '').slice(0, 60), color: d.color };
+  const out = { title: cutStr(d.title, 60), color: d.color };
   if (TYPES.includes(d.type)) out.type = d.type;
   if (Number.isInteger(d.born) && d.born >= 1900 && d.born <= new Date().getFullYear()) out.born = d.born;
   // Meeting-Link: fehlt er (ältere App-Version), bleibt der bisherige stehen
@@ -1332,7 +1349,7 @@ async function makeCopy(pid, s) {
   const d = cleanShare(s.kind, s.data);
   if (s.kind === 'entry' && !d.date) return;
   const color = COLORS.some(c => c[0] === d.color) ? d.color : COLORS[0][0];
-  const note = { id: copyNoteId(s.id, pid), profileId: pid, title: String(d.title || '').slice(0, 60) || T('Termin'), color, createdAt: Date.now(), shared: { id: s.id, kind: s.kind, owner: s.owner_name || s.owner_handle, edit: !!s.can_edit, ...(typeof d.text === 'string' ? { text: true } : {}) } };
+  const note = { id: copyNoteId(s.id, pid), profileId: pid, title: cutStr(d.title, 60) || T('Termin'), color, createdAt: Date.now(), shared: { id: s.id, kind: s.kind, owner: s.owner_name || s.owner_handle, edit: !!s.can_edit, ...(typeof d.text === 'string' ? { text: true } : {}) } };
   if (d.type) note.type = d.type;
   if (d.born) note.born = d.born;
   if (d.link) note.link = d.link;
@@ -1837,8 +1854,9 @@ async function bellDialog() {
         ${gi.length ? `<ul class="bell-list">${gi.map(g => `
           <li class="bell-inv">
             <p><b>${esc(g.owner_name || '')}</b> ${T('lädt dich in die Gruppe ein:')} „${esc(g.emoji ? `${g.emoji} ${g.name}` : g.name)}“</p>
-            <small>${T('Gemeinsames Tagebuch und Seiten')} · ${T('nicht Ende-zu-Ende-verschlüsselt')}</small>
+            <small>${T('Gemeinsames Tagebuch und Seiten')} · ${T(g.e2e ? 'Ende-zu-Ende-verschlüsselt' : 'nicht Ende-zu-Ende-verschlüsselt')}</small>
             <div class="bell-act">
+              <button class="btn soft sm" data-gblock="${esc(g.owner)}" data-owner="${esc(g.owner_name || '')}">${T('Sperren')}</button>
               <button class="btn soft sm" data-ganswer="0" data-id="${g.id}">${T('Ablehnen')}</button>
               <button class="btn primary sm" data-ganswer="1" data-id="${g.id}">${T('Annehmen')}</button>
             </div>
@@ -1862,6 +1880,7 @@ async function bellDialog() {
     modalLayer.querySelectorAll('[data-ganswer]').forEach(btn => btn.addEventListener('click', () => { closeModal(); gmAnswer(btn.dataset.id, btn.dataset.ganswer === '1'); }));
     modalLayer.querySelectorAll('[data-gopen]').forEach(btn => btn.addEventListener('click', () => { closeModal(); gmOpenFromBell(btn.dataset.gopen, btn.dataset.day); }));
     modalLayer.querySelectorAll('[data-block]').forEach(btn => btn.addEventListener('click', () => blockOwner(btn.dataset.block, btn.dataset.owner)));
+    modalLayer.querySelectorAll('[data-gblock]').forEach(btn => btn.addEventListener('click', () => blockOwner(null, btn.dataset.owner, null, btn.dataset.gblock)));
   };
   openModal(render());
   wire();
@@ -1887,16 +1906,17 @@ async function answerInvite(sid, accept) {
 /* ---------- Sperren ---------- */
 // Wer gesperrt ist, kann mich nicht mehr finden und nicht mehr einladen. Ich verlasse seine Termine.
 // Gesperrt wird erst nach der Rückgängig-Zeit.
-async function blockOwner(sid, owner, back) {
+async function blockOwner(sid, owner, back, user = null) {
   const pid = S.profile.id;
   closeModal();
   if (!navigator.onLine) { toast('Zum Sperren brauchst du Internet.'); return; }
   const ok = await confirmDialog({ title: T('{n} sperren?', { n: owner }), text: T('Du verlässt alle Termine von {n}. {n} kann dich dann nicht mehr finden und nicht mehr einladen und sieht nur, dass du ausgetreten bist. Offene Gruppen-Einladungen zwischen euch verschwinden; Gruppen, in denen ihr beide schon seid, bleiben. Entsperren kannst du im Profilmenü unter „Gesperrte Personen“.', { n: owner }), ok: 'Sperren' });
   if (!ok) { back?.(); return; }
   toast(T('{n} wird gesperrt', { n: owner }), () => {}, async () => {
-    try { const r = await sbRpc(pid, 'block_share_owner', { p_share: sid }); if (r?.error) throw new Error(r.error); }
+    try { const r = user ? await sbRpc(pid, 'block_user', { p_user: user }) : await sbRpc(pid, 'block_share_owner', { p_share: sid }); if (r?.error) throw new Error(r.error); }
     catch { toast(T('{n} ließ sich nicht sperren. Versuch es noch einmal.', { n: owner })); return; }
     await sharesSync(pid).catch(() => {});
+    if (user) await gmSync(pid).catch(() => {});
     toast(T('{n} ist gesperrt', { n: owner }));
   });
 }

@@ -44,6 +44,9 @@ const HOLIDAYS = (() => {
       add(plus(E, -2), 'Karfreitag', true);
       add(plus(E, 1), 'Ostermontag', true);
       add(fix(y, 5, 1), 'Tag der Arbeit', true);
+      // Einmalige Feiertage in Berlin
+      if (y === 2025) add(fix(y, 5, 8), 'Tag der Befreiung', true, { where: ['BE'] });
+      if (y === 2028) add(fix(y, 6, 17), '75. Jahrestag des Volksaufstands', true, { where: ['BE'] });
       add(plus(E, 39), 'Christi Himmelfahrt', true);
       add(plus(E, 50), 'Pfingstmontag', true);
       add(plus(E, 60), 'Fronleichnam', true, { where: ['BW', 'BY', 'HE', 'NW', 'RP', 'SL'] });

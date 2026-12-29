@@ -234,7 +234,7 @@ function cleanTpl(t) {
 function mergeTpls(a, b) {
   const out = new Map();
   for (const src of [a, b]) for (const t of Array.isArray(src) ? src : []) {
-    if (!t || typeof t.id !== 'string' || !t.id || !Number.isFinite(t.updatedAt)) continue;
+    if (!t || typeof t.id !== 'string' || !/^[\w:.-]{1,80}$/.test(t.id) || !Number.isFinite(t.updatedAt)) continue;
     const o = out.get(t.id);
     if (!o || t.updatedAt > o.updatedAt) out.set(t.id, cleanTpl(t));
   }
@@ -271,7 +271,7 @@ const mergeFcats = (a, b) => mergeList(a, b, cleanFcat);
 const sameList = (a, b, m) => { const k = l => JSON.stringify(m(l, []).sort((x, y) => x.id.localeCompare(y.id))); return k(a) === k(b); };
 const sameTravel = (a, b) => ['c', 'k'].every(m => { const x = a?.[m] || {}, y = b?.[m] || {}; return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(k => y[k] && y[k].v === x[k].v && y[k].at === x[k].at && !!y[k].x === !!x[k].x); });
 
-const sameObj = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+const sameObj = (a, b) => eq(a, b); // Reihenfolge der Felder egal, auch in der Tiefe (sb.js)
 
 // Führt die Online-Fassung eines anderen Geräts in die lokalen Daten ein. Neueres gewinnt, Gelöschtes bleibt gelöscht.
 // getMedia(m) liefert die Bytes einer fehlenden Datei, markDone(ids) merkt sie als vorhanden
@@ -444,7 +444,16 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
   else setPCloud(pid, { ...pCloud(pid), mediaDone: [...new Set([...(pCloud(pid).mediaDone || []), ...mput.map(m => m.id)])] });
   if (profChanged && S.screen === 'profiles') render();
   if (S.profile?.id === pid && S.screen === 'app') {
+    // Offenes Tagebuchfeld auf den neuen Stand bringen, sonst schriebe es den alten Text beim nächsten Speichern zurück
+    const day = $('#diary-text')?.dataset.day, was = (S.diary.get(day)?.text || '');
     await loadProfileData();
+    const ta = $('#diary-text'), now = S.diary.get(day)?.text || '';
+    if (ta && ta.dataset.day === day && now !== was && ta.value !== now) {
+      const typed = ta.value !== was, a = ta.selectionStart;
+      ta.value = typed ? mergeLines(was, ta.value, now) : now;
+      if (document.activeElement === ta) ta.setSelectionRange(Math.min(a, ta.value.length), Math.min(a, ta.value.length));
+      if (typed) ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     if (profChanged) renderApp();
     renderView();
     if (S.selected) renderDayTasks();

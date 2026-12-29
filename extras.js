@@ -103,7 +103,7 @@ function searchRun(raw) {
     const extra = es.map(e => [e.loc?.name, e.details, e.sdetails].filter(Boolean).join(' ')).join(' ');
     if (!hit(n.title, n.text, n.link, whoName(n.who), extra)) continue;
     const past = es.filter(e => e.date <= today).map(e => e.date).sort().pop();
-    const next = es.filter(e => e.date > today).map(e => e.date).sort()[0];
+    const next = [...es.filter(e => e.date > today).map(e => e.date), n.recur ? nextOccNote(n, today) : null].filter(Boolean).sort()[0];
     const when = [past ? T('Zuletzt {d}', { d: fmtShort(past) }) : '', next ? T('Nächstes Mal {d}', { d: fmtShort(next) }) : ''].filter(Boolean).join(' · ');
     const textHit = n.text && hit(n.text) && !hit(n.title);
     out.push({ g: 'own', rank: hit(n.title) ? 0 : 1, at: next || past || '', html: `<b>${esc(n.title)}</b><small>${T(TYPE_NAME[typeOf(n)] || 'Notiz')}${when ? ` · ${esc(when)}` : ''}${textHit ? `<br>${esc(snippet(n.text, words[0]))}` : ''}</small>`, color: n.color, go: { a: 'note', id: n.id } });
@@ -216,7 +216,7 @@ function whoApply(n, fd) {
   if (v === '+') { const name = String(fd.get('who_new') || '').trim(); w = name ? { name: name.slice(0, 40) } : null; }
   else if (v) w = whoOptions().find(o => o.key === v)?.who || null;
   w = validWho(w);
-  if (JSON.stringify(w) === JSON.stringify(n.who || null)) return false;
+  if (eq(w, n.who)) return false;
   if (w) n.who = w; else delete n.who;
   return true;
 }
@@ -284,7 +284,7 @@ async function exportMyData() {
       T('kalender-notizen-tagebuch.json: alle Termine, Aufgaben, Notizen und das Tagebuch. Lässt sich in der App über „Backup-Datei wiederherstellen“ einlesen.'),
       T('gruppen-eigene-beitraege.json: deine eigenen Beiträge und Seiten in Gruppen (Fotos der Gruppen sichert „Gruppe als ZIP sichern“).'),
       T('medien/: deine Fotos und Sprachmemos.'), '',
-      T('Auf dem Server liegen außerdem nur verschlüsselte Kopien dieser Daten (Online-Sicherung) und die Konto-Angaben oben.'),
+      T(a?.e2e ? 'Auf dem Server liegen außerdem nur verschlüsselte Kopien dieser Daten (Online-Sicherung) und die Konto-Angaben oben.' : 'Auf dem Server liegt außerdem eine Kopie dieser Daten (Online-Sicherung) und die Konto-Angaben oben. Sie ist nicht Ende-zu-Ende-verschlüsselt; einschalten kannst du das im Profilmenü.'),
     ].join('\n'))]);
     const blob = zipStore(files);
     const name = `meine-daten-${p.name.replace(/[^\wäöüÄÖÜß-]+/g, '_')}-${todayIso()}.zip`;
@@ -309,7 +309,7 @@ async function exportMyData() {
 Object.assign(actions, {
   'search-open': () => searchOpen(),
   'feedback': () => feedbackDialog(),
-  'my-data': () => exportMyData(),
+  'my-data': async () => { if (diaryHidden()) closeModal(); if (await unlockDiary()) exportMyData(); },
 });
 
 // Einträge im Profilmenü (Reiter „Konto“, Abschnitt „Sicherung und Daten“)
@@ -692,8 +692,8 @@ async function subApply(sub, plan) {
   let added = 0;
   for (const [nid, x] of plan.notes) {
     if (S.notes.some(n => n.id === nid)) continue;
-    const n = { id: nid, profileId: pid, title: x.title.slice(0, 60), color: sub.color, recur: null, sub: sub.id, createdAt: Date.now() };
-    n.type = x.time ? 'event' : autoType(n);
+    const n = { id: nid, profileId: pid, title: cutStr(x.title, 60), color: sub.color, recur: null, sub: sub.id, createdAt: Date.now() };
+    n.type = !x.time && autoType(n) === 'special' ? 'special' : 'event';
     await DB.put('notes', n);
     S.notes.push(n);
   }
@@ -701,7 +701,7 @@ async function subApply(sub, plan) {
   for (const [id, x] of plan.entries) {
     if (S.entries.some(e => e.id === id)) continue;
     const e = { id, profileId: pid, noteId: x.noteId, date: x.date, status: !x.end && x.date < today ? 'done' : 'planned', sub: sub.id, createdAt: Date.now() };
-    if (x.end) e.end = x.end;
+    if (x.end) { e.end = x.end; if (x.rtime) e.rtime = x.rtime; }
     else if (x.time) { e.time = x.time; e.timeAt = Date.now(); }
     if (x.details) { e.details = x.details; e.detailsAt = Date.now(); }
     await DB.put('entries', e);
