@@ -343,6 +343,15 @@ async function mergeRemote(pid, remote, pc, getMedia, markDone) {
       tplChanged = true;
     }
   }
+  // KI-Konnektor: Die jüngste Verbindung (oder Trennung) gilt auf allen Geräten
+  if (typeof mcpMerge === 'function' && remote.profile?.mcp) {
+    const prof = await DB.get('profiles', pid);
+    const m = prof && mcpMerge(prof.mcp, remote.profile.mcp);
+    if (m && m.at !== prof.mcp?.at) {
+      await rawPut('profiles', { ...prof, mcp: m });
+      if (S.profile?.id === pid) S.profile.mcp = m;
+    }
+  }
   // Medien: fehlende vom anderen Gerät herunterladen. Das kann dauern, deshalb vor der Momentaufnahme:
   // Was währenddessen geändert oder gelöscht wird, darf der alte Stand nicht überschreiben
   const revive = list => { for (const o of list || []) if (deleted[o.id] && stamp(o) > deleted[o.id]) delete deleted[o.id]; };

@@ -485,6 +485,8 @@ function serverDoc(profile, snap) {
   const sh = sharedIds(doc.notes, doc.entries), st = shareState(profile.id);
   const list = Object.keys(st).filter(id => sh.has(id) && st[id]?.base && st[id].rev).sort();
   if (list.length) doc.shares = Object.fromEntries(list.map(id => [id, { rev: st[id].rev, base: canon(st[id].base) }]));
+  // KI-Konnektor: Der Schlüssel zum Briefkasten gehört nur auf die eigenen Geräte, nicht in Backups oder zu GitHub
+  if (typeof mcpValid === 'function' && mcpValid(profile.mcp)) doc.profile.mcp = profile.mcp;
   doc.media.push(...(acct(profile.id)?.mediaLost || []).filter(m => !have.has(m.id) && !doc.deleted[m.id]));
   return doc;
 }
@@ -525,6 +527,8 @@ async function acctSync(pid, depth = 0) {
       profile = await DB.get('profiles', pid);
       if (!profile) return false;
     }
+    // Was Claude eingetragen hat (KI-Konnektor), abholen; gelöscht wird es auf dem Server erst nach dem Hochladen
+    const fromMcp = typeof mcpPull === 'function' ? await mcpPull(pid).catch(e => { console.warn(e); return []; }) : [];
     // Dateien erst nach dem Blick auf den Server: Ist dort inzwischen die Verschlüsselung an, gehen sie schon verschlüsselt hoch
     const snap = await DB.snapshotProfile(pid);
     // 2b. Neue Fotos und Sprachmemos, jede Datei einmal
@@ -572,6 +576,7 @@ async function acctSync(pid, depth = 0) {
       const same = acct(pid).e2e?.wk === k0?.wk && acct(pid).e2e?.rk?.wk === k0?.rk?.wk;
       patchAcct(pid, { rev: res.rev, lastHash: same ? hash : null, e2eNew: !same });
     }
+    if (fromMcp.length) await sbRpc(pid, 'mcp_ack', { p_ids: fromMcp }).catch(e => console.warn(e));
     patchAcct(pid, { mergedAt: t0 }); // alles bis hierhin kennt der Server: nur spätere eigene Änderungen können sich mit anderen überschneiden
     // Name und Farbe für Einladungen aktuell halten
     if (acct(pid).name !== profile.name || acct(pid).color !== profile.color) {
@@ -887,6 +892,7 @@ async function acctBringHome(res, pin) {
         ...(Array.isArray(prof.tpls) ? { tpls: mergeTpls(prof.tpls, []) } : {}),
         ...(Array.isArray(prof.friends) ? { friends: mergeFriends(prof.friends, []) } : {}),
         ...(Array.isArray(prof.fcats) ? { fcats: mergeFcats(prof.fcats, []) } : {}),
+        ...(typeof mcpValid === 'function' && mcpValid(prof.mcp) ? { mcp: prof.mcp } : {}),
       };
       await rawPut('profiles', profile);
       await rawReplace(pid, {
@@ -1948,6 +1954,8 @@ const NOTICE_TXT = {
   gremoved: '{w} hat dich aus der Gruppe „{t}“ entfernt.',
   gdeleted: '{w} hat die Gruppe „{t}“ gelöscht.',
   gjoined: '{w} ist der Gruppe „{t}“ beigetreten.',
+  mcp1: 'Claude hat „{t}“ eingetragen.',
+  mcp: 'Claude hat {n} Einträge hinzugefügt, darunter „{t}“.',
 };
 const noticeText = n => T(NOTICE_TXT[n.kind === 'gposts' && n.n === 1 ? 'gpost' : n.kind] || '', { w: n.who || '', t: n.title || '', n: n.n || 0, d: n.day ? fmtShort(n.day) : '' });
 
